@@ -44,7 +44,17 @@
 
   function loadSupplierName() {
     if (!emailMode) return Promise.resolve();
-    if (inviteToken.startsWith('rfq_')) return Promise.resolve();
+    if (inviteToken.startsWith('rfq_')) {
+      if (!supplierNameRequest) {
+        const routeParts=location.hash.replace(/^#\/?/,'').split('/');let rfqNumber='';
+        try { rfqNumber=routeParts[0]==='rfq'&&routeParts[1]===featureSlug('RFQ Inbox')?decodeURIComponent(routeParts.slice(2).join('/')):''; } catch { rfqNumber=''; }
+        supplierNameRequest=rfqNumber?Portal.rfqOdata('RFQ_Bidder',{query:`?$filter=${encodeURIComponent(`RequestForQuotation eq '${rfqNumber.replace(/'/g,"''")}'`)}&$select=SupplierName&$top=1`})
+          .then(value=>{const data=value?.d||value;const bidder=(Array.isArray(data?.results)?data.results:Array.isArray(data)?data:[data]).find(Boolean);const label=Portal.$('#supplier-company-name');if(label)label.textContent=bidder?.SupplierName||'Supplier';})
+          .catch(()=>{const label=Portal.$('#supplier-company-name');if(label)label.textContent='Supplier';})
+          :Promise.resolve().then(()=>{const label=Portal.$('#supplier-company-name');if(label)label.textContent='Supplier';});
+      }
+      return supplierNameRequest;
+    }
     if (!supplierNameRequest) {
       const safeToken = inviteToken.replace(/'/g, "''");
       supplierNameRequest = Portal.odata('YY1_SUPPLIER_ONBOARDING', { query: `?$filter=${encodeURIComponent(`AccessToken eq '${safeToken}'`)}&$top=1` })
@@ -89,8 +99,12 @@
     Portal.$('#page-title').textContent = module.title;
     Portal.$('#page-subtitle').textContent = module.subtitle;
     Portal.$('#view-label').textContent = contextLabel;
+    if (module.id === 'registration' && inviteToken?.startsWith('rfq_')) {
+      content.innerHTML = '<section class="card onboarding-card"><div class="onboarding-heading"><p class="eyebrow">SUPPLIER REGISTRATION</p><h2>Supplier Registration</h2><p>You are not onboarded from Supplier Portal.</p></div></section>';
+      return;
+    }
     const items = module.id === 'registration' ? registrationItems()
-      : module.id === 'rfq' && !emailMode ? module.items.filter(item => ['RFQ Inbox', 'Quotation Tracking'].includes(item[1]))
+      : module.id === 'rfq' ? module.items.filter(item => emailMode ? ['RFQ Inbox', 'Submit Quotation', 'Quotation Tracking'].includes(item[1]) : item[1] === 'RFQ Inbox')
       : module.id === 'po' ? module.items.filter(item => emailMode ? item[1] !== 'Open PO Report' : item[1] !== 'PO Inbox')
       : module.items;
     content.innerHTML = `<div class="section-caption"><strong>${Portal.escapeHtml(module.subtitle)}</strong><span class="supplier-badge">${contextLabel}</span></div><div class="tile-grid row row-cols-1 row-cols-sm-2 row-cols-xl-3 row-cols-xxl-4 g-3 g-xl-4">${items.map(item => Portal.iconTile(item)).join('')}</div>`;
@@ -145,6 +159,10 @@
       window.RfqQuotation.render(content, recordId ? {RequestForQuotation:recordId} : {}, () => setActive('rfq'));
       return;
     }
+    if (current === 'rfq' && detail.title === 'Quotation Tracking' && emailMode) {
+      window.QuotationTracking.render(content, () => setActive('rfq'), recordId);
+      return;
+    }
     Portal.showModal(detail.title, detail.description);
   }
 
@@ -161,7 +179,7 @@
     const module = modules.find(entry => entry.id === id) || modules[0];
     nav.querySelectorAll('.nav-item').forEach(button => button.classList.toggle('active', button.dataset.module === id));
     id === 'home' ? renderHome() : renderModule(module);
-    if (featureTitle) {
+    if (featureTitle && !(id === 'registration' && inviteToken?.startsWith('rfq_'))) {
       const item = module.items.find(entry => featureSlug(entry[1]) === featureTitle);
       if (item) showFeature({ title: item[1], description: item[2] }, false, recordId);
     }

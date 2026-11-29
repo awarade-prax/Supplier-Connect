@@ -8,6 +8,7 @@
 .sap-creation-status.is-created{background:#d9f3e6;color:#176443}
 .sap-creation-status.is-error{background:#ffe0df;color:#9e2828}
 .sap-creation-status.is-pending{background:#fff1c2;color:#795400}
+.sap-creation-table .sap-creation-message{white-space:normal;min-width:220px;max-width:420px}
 @media(max-width:600px){.sap-creation-heading{align-items:stretch;flex-direction:column}.sap-creation-heading .approval-search{width:100%}}
 .sap-creation-list-card{padding:clamp(12px,1.5vw,18px)}
 .sap-creation-heading{margin-bottom:9px}
