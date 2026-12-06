@@ -104,7 +104,7 @@
       return;
     }
     const items = module.id === 'registration' ? registrationItems()
-      : module.id === 'rfq' ? module.items.filter(item => emailMode ? ['RFQ Inbox', 'Submit Quotation', 'Quotation Tracking'].includes(item[1]) : item[1] === 'RFQ Inbox')
+      : module.id === 'rfq' && emailMode ? module.items.filter(item => ['RFQ Inbox', 'Submit Quotation', 'Revise Quotation', 'Quotation Tracking'].includes(item[1]))
       : module.id === 'po' ? module.items.filter(item => emailMode ? item[1] !== 'Open PO Report' : item[1] !== 'PO Inbox')
       : module.items;
     content.innerHTML = `<div class="section-caption"><strong>${Portal.escapeHtml(module.subtitle)}</strong><span class="supplier-badge">${contextLabel}</span></div><div class="tile-grid row row-cols-1 row-cols-sm-2 row-cols-xl-3 row-cols-xxl-4 g-3 g-xl-4">${items.map(item => Portal.iconTile(item)).join('')}</div>`;
@@ -139,6 +139,10 @@
       window.CompleteRegistration.render(content, () => setActive('registration'), inviteToken, changing ? 'change' : 'complete');
       return;
     }
+    if (current === 'registration' && emailMode && ['Track Onboarding Status', 'Supplier Creation Status'].includes(detail.title)) {
+      window.SupplierOnboardingStatus.render(content, () => setActive('registration'), inviteToken, detail.title);
+      return;
+    }
     if (current === 'registration' && detail.title === 'Supplier Approvals' && !emailMode) {
       Portal.$('#page-title').textContent = 'Supplier Onboardings';
       Portal.$('#page-subtitle').textContent = 'Supplier approval records';
@@ -155,12 +159,20 @@
       else window.RfqInbox.renderList(content, () => setActive('rfq'), recordId);
       return;
     }
+    if (current === 'rfq' && detail.title === 'Review RFQ Details' && !emailMode) {
+      window.RfqInbox.renderList(content, () => setActive('rfq'), recordId);
+      return;
+    }
     if (current === 'rfq' && detail.title === 'Submit Quotation' && emailMode) {
       window.RfqQuotation.render(content, recordId ? {RequestForQuotation:recordId} : {}, () => setActive('rfq'));
       return;
     }
-    if (current === 'rfq' && detail.title === 'Quotation Tracking' && emailMode) {
-      window.QuotationTracking.render(content, () => setActive('rfq'), recordId);
+    if (current === 'rfq' && detail.title === 'Revise Quotation' && emailMode) {
+      window.QuotationTracking.render(content, () => setActive('rfq'), recordId, true);
+      return;
+    }
+    if (current === 'rfq' && detail.title === 'Quotation Tracking') {
+      window.QuotationTracking.render(content, () => setActive('rfq'), recordId, false, !emailMode);
       return;
     }
     Portal.showModal(detail.title, detail.description);

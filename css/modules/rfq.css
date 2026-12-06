@@ -71,3 +71,5 @@ body[data-module='rfq'] .tile-icon{background:rgba(18,60,97,.08);color:#123c61}
 .rfq-list-table tbody tr{cursor:pointer}
 .rfq-list-table tbody tr td:last-child{cursor:default}
 
+
+.rfq-quote-form[hidden], .rfq-quote-actions[hidden] { display: none; }

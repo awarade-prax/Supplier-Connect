@@ -143,5 +143,5 @@
     }catch(error){content.querySelector('.approval-detail-grid-layout').innerHTML=`<div class="approval-message approval-message-error">Supplier details could not be loaded: ${esc(error.message)}</div>`}
   }
 
-  window.SupplierApprovals={renderList};
+  window.SupplierApprovals={renderList, statusFor, dateFor};
 })();

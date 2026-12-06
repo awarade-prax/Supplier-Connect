@@ -6,8 +6,11 @@ applications:
     instances: 1
     buildpacks:
       - nodejs_buildpack
-    random-route: true
+    routes:
+      - route: supplier-connect-portal-praxisinfosolutions.cfapps.in30.hana.ondemand.com
+      - route: supplier-connect-portal-fantastic-rabbit-le.cfapps.in30.hana.ondemand.com
     services:
       - supplierportal-smtp-credentials
     env:
       NODE_ENV: production
+      PORTAL_BASE_URL: https://supplier-connect-portal-praxisinfosolutions.cfapps.in30.hana.ondemand.com

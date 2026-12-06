@@ -3,7 +3,7 @@
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
-const { randomBytes } = require('node:crypto');
+const { randomBytes, timingSafeEqual } = require('node:crypto');
 require('dotenv').config({ path: path.join(__dirname, '.env') });
 const { getSmtpConfig, sendMail, mailError } = require('./lib/mail');
 const { prepareQuotation } = require('./lib/quotation');
@@ -149,21 +149,33 @@ async function readSapCollection(serviceRoot, entitySet, query) {
   return Array.isArray(data?.results) ? data.results : Array.isArray(data) ? data : data ? [data] : [];
 }
 
-async function findSapRecord(serviceRoot, entitySet, predicate, select, pageSize = 100) {
-  let query = `?$select=${encodeURIComponent(select)}&$top=${pageSize}`;
-  for (let page = 0; page < 10 && query; page += 1) {
-    const response = await fetch(`${serviceRoot}/${entitySet}${query}`, { headers: sapAuthHeaders(), redirect: 'follow' });
-    const data = await sapJson(response, `SAP read ${entitySet}`);
-    const records = Array.isArray(data?.results) ? data.results : Array.isArray(data?.value) ? data.value : Array.isArray(data) ? data : data ? [data] : [];
-    const found = records.find(predicate);
-    if (found) return found;
-    const next = data?.__next || data?.['@odata.nextLink'];
-    if (!next) break;
-    const nextUrl = new URL(next, serviceRoot);
-    query = nextUrl.search;
+async function readQuotationCollection(entity, params) {
+  const endpoint = `${QTN_PROCESS_SERVICE_ROOT}/${entity}`;
+  const results = [];
+  const visited = new Set();
+  let query = `?${params}`;
+  while (query) {
+    if (visited.has(query)) throw new Error('SAP repeated a quotation page.');
+    visited.add(query);
+    const data = await sapJson(await fetch(endpoint + query, { headers: sapAuthHeaders() }), 'Read SAP supplier quotations');
+    results.push(...(data?.results || (data ? [data] : [])));
+    query = data?.__next ? new URL(data.__next, endpoint + query).search : '';
   }
-  return null;
+  return results;
 }
+
+async function readQuotationHeaders(supplierNumber, rfqNumber = '', quotationNumber = '') {
+  const fields = { Supplier: supplierNumber, RequestForQuotation: rfqNumber, SupplierQuotation: quotationNumber };
+  const filter = Object.entries(fields).filter(([, value]) => value)
+    .map(([field, value]) => `${field} eq '${value.replace(/'/g, "''")}'`).join(' and ');
+  const select = 'SupplierQuotation,Supplier,RequestForQuotation,DocumentCurrency,CreationDate,QuotationSubmissionDate,QuotationLatestSubmissionDate,BindingPeriodValidityEndDate,QTNLifecycleStatus,PaymentTerms,IncotermsClassification,IncotermsTransferLocation';
+  const params = new URLSearchParams({ $select: select });
+  if (filter) params.set('$filter', filter);
+  const rows = await readQuotationCollection('A_SupplierQuotation', params);
+  return rows.filter(row => Object.entries(fields).every(([field, value]) => !value || String(row[field] || '') === value));
+}
+
+const activeQuotationSaves = new Set();
 
 async function resolveRfqSupplierByAccessToken(accessToken) {
   if (RFQ_INVITATION_TOKEN.test(accessToken)) {
@@ -387,6 +399,7 @@ async function saveSupplierQuotation(req, res, cors) {
   if (!SAP_USERNAME || !SAP_PASSWORD) return send(res, 503, JSON.stringify({ error: 'SAP credentials are missing.' }), undefined, cors);
   let body;
   let currentQuotationNumber = '';
+  let saveKey;
   try {
     body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error();
@@ -402,10 +415,25 @@ async function saveSupplierQuotation(req, res, cors) {
       return send(res, 403, JSON.stringify({ error: 'This RFQ is not assigned to your supplier account.' }), undefined, cors);
     const rfqHeaders = await readSapCollection(RFQ_SERVICE_ROOT, 'RFQ_Header', `?$filter=${encodeURIComponent(`RequestForQuotation eq '${rfqNumber.replace(/'/g, "''")}'`)}&$select=RequestForQuotation,QuotationDeadline,DocumentCurrency&$top=1`);
     if (!rfqHeaders.length) return send(res, 404, JSON.stringify({ error: 'The selected RFQ no longer exists in SAP.' }), undefined, cors);
-    const { header, status, submissionDate } = prepareQuotation({ ...body, RFQNumber: rfqNumber }, { invitationId, rfqHeader: rfqHeaders[0] });
-    if (!submissionDate) return send(res, 400, JSON.stringify({ error: 'Select a quotation submission date before the RFQ deadline.' }), undefined, cors);
+    let quotationNumber = String(body.SupplierQuotation || '').trim();
+    if (quotationNumber && !/^\d{1,10}$/.test(quotationNumber))
+      return send(res, 400, JSON.stringify({ error: 'Invalid SAP supplier quotation number.' }), undefined, cors);
+    const key = JSON.stringify([supplierNumber, rfqNumber]);
+    if (activeQuotationSaves.has(key))
+      return send(res, 409, JSON.stringify({ error: 'A quotation save is already in progress for this RFQ.' }), undefined, cors);
+    activeQuotationSaves.add(key);
+    saveKey = key;
+    const [existing] = await readQuotationHeaders(supplierNumber, rfqNumber, quotationNumber);
+    if (quotationNumber && !existing)
+      return send(res, 403, JSON.stringify({ error: 'The saved SAP quotation does not belong to this supplier and RFQ.' }), undefined, cors);
+    if (quotationNumber && existing.QTNLifecycleStatus !== '01')
+      return send(res, 409, JSON.stringify({ error: 'Only quotations In Preparation can be revised.' }), undefined, cors);
+    if (!quotationNumber && existing)
+      return send(res, 409, JSON.stringify({ error: 'A quotation already exists for this RFQ. Use Revise Quotation if it is In Preparation.' }), undefined, cors);
+    const { header, submissionDate } = prepareQuotation({ ...body, RFQNumber: rfqNumber }, { invitationId, rfqHeader: rfqHeaders[0] });
+    if (!quotationNumber && !submissionDate) return send(res, 400, JSON.stringify({ error: 'Select a quotation submission date before the RFQ deadline.' }), undefined, cors);
     const deadline = rfqDateIso(rfqHeaders[0].QuotationDeadline);
-    if (deadline && submissionDate >= deadline)
+    if (!quotationNumber && deadline && submissionDate >= deadline)
       return send(res, 400, JSON.stringify({ error: `Quotation submission date must be earlier than the RFQ deadline (${deadline}).` }), undefined, cors);
     if (String(body.FreightIncoterms || '').length > 3) return send(res, 400, JSON.stringify({ error: 'Freight / Incoterms must be a valid three-character SAP Incoterms code.' }), undefined, cors);
     if (String(body.SupplyLocation || '').length > 28) return send(res, 400, JSON.stringify({ error: 'Supply From Location must contain at most 28 characters for SAP.' }), undefined, cors);
@@ -413,35 +441,25 @@ async function saveSupplierQuotation(req, res, cors) {
     const quoteValue = value => String(value || '').replace(/'/g, "''");
     const csrf = await getCsrf('A_SupplierQuotation', QTN_PROCESS_SERVICE_ROOT);
     const writeHeaders = { ...sapAuthHeaders(), 'X-CSRF-Token': csrf.token, ...(csrf.cookies ? { Cookie: csrf.cookies } : {}), Accept: 'application/json', 'Content-Type': 'application/json' };
-    let quotationNumber = String(body.SupplierQuotation || '').trim();
-    if (quotationNumber) {
-      if (quotationNumber.length > 10) return send(res, 400, JSON.stringify({ error: 'Invalid SAP supplier quotation number.' }), undefined, cors);
-      const match = await findSapRecord(QTN_PROCESS_SERVICE_ROOT, 'A_SupplierQuotation', row => String(row.SupplierQuotation || '') === quotationNumber && String(row.RequestForQuotation || '') === rfqNumber && String(row.Supplier || '') === supplierNumber, 'SupplierQuotation,RequestForQuotation,Supplier');
-      if (!match)
-        return send(res, 403, JSON.stringify({ error: 'The saved SAP quotation does not belong to this supplier and RFQ.' }), undefined, cors);
-    } else {
-      const match = await findSapRecord(QTN_PROCESS_SERVICE_ROOT, 'A_SupplierQuotation', row => String(row.RequestForQuotation || '') === rfqNumber && String(row.Supplier || '') === supplierNumber, 'SupplierQuotation,RequestForQuotation,Supplier');
-      quotationNumber = String(match?.SupplierQuotation || '');
+    if (!quotationNumber) {
+      const createUrl = new URL(`${QTN_PROCESS_SERVICE_ROOT}/CreateFromRFQ`);
+      createUrl.searchParams.set('QuotationSubmissionDate', `datetime'${submissionDate}T00:00:00'`);
+      createUrl.searchParams.set('Supplier', `'${quoteValue(supplierNumber)}'`);
+      createUrl.searchParams.set('RequestForQuotation', `'${quoteValue(rfqNumber)}'`);
+      const createResponse = await fetch(createUrl, { method: 'POST', headers: writeHeaders, redirect: 'manual' });
+      const created = await sapJson(createResponse, 'Create SAP supplier quotation from RFQ');
+      quotationNumber = extractSupplierQuotation(created);
+      // Some SAP gateways wrap function-import results under the operation name,
+      // or return an empty body. Resolve the just-created document by its RFQ and supplier.
       if (!quotationNumber) {
-        const createUrl = new URL(`${QTN_PROCESS_SERVICE_ROOT}/CreateFromRFQ`);
-        createUrl.searchParams.set('QuotationSubmissionDate', `datetime'${submissionDate}T00:00:00'`);
-        createUrl.searchParams.set('Supplier', `'${quoteValue(supplierNumber)}'`);
-        createUrl.searchParams.set('RequestForQuotation', `'${quoteValue(rfqNumber)}'`);
-        const createResponse = await fetch(createUrl, { method: 'POST', headers: writeHeaders, redirect: 'manual' });
-        const created = await sapJson(createResponse, 'Create SAP supplier quotation from RFQ');
-        quotationNumber = extractSupplierQuotation(created);
-        // Some SAP gateways wrap function-import results under the operation name,
-        // or return an empty body. Resolve the just-created document by its RFQ and supplier.
-        if (!quotationNumber) {
-          const location = createResponse.headers.get('location') || createResponse.headers.get('content-location') || '';
-          quotationNumber = location.match(/A_SupplierQuotation\('([^']+)'\)/)?.[1] || location.match(/SupplierQuotation='([^']+)'/)?.[1] || '';
-        }
-        if (!quotationNumber) {
-          const found = await findSapRecord(QTN_PROCESS_SERVICE_ROOT, 'A_SupplierQuotation', row => String(row.RequestForQuotation || '') === rfqNumber && String(row.Supplier || '') === supplierNumber, 'SupplierQuotation,RequestForQuotation,Supplier');
-          quotationNumber = String(found?.SupplierQuotation || '');
-        }
-        if (!quotationNumber) throw new Error('SAP created the quotation, but its number could not be read from the response or quotation list.');
+        const location = createResponse.headers.get('location') || createResponse.headers.get('content-location') || '';
+        quotationNumber = location.match(/A_SupplierQuotation\('([^']+)'\)/)?.[1] || location.match(/SupplierQuotation='([^']+)'/)?.[1] || '';
       }
+      if (!quotationNumber) {
+        const found = (await readQuotationHeaders(supplierNumber, rfqNumber))[0];
+        quotationNumber = String(found?.SupplierQuotation || '');
+      }
+      if (!quotationNumber) throw new Error('SAP created the quotation, but its number could not be read from the response or quotation list.');
     }
     currentQuotationNumber = quotationNumber;
     const itemResults = [];
@@ -475,6 +493,15 @@ async function saveSupplierQuotation(req, res, cors) {
       const headerPath = `A_SupplierQuotation('${quoteValue(quotationNumber)}')`;
       await sapJson(await fetch(`${QTN_PROCESS_SERVICE_ROOT}/${headerPath}`, { method: 'PATCH', headers: { ...writeHeaders, 'If-Match': '*' }, body: JSON.stringify(headerPatch), redirect: 'manual' }), 'Update SAP supplier quotation details');
     }
+    let status = '01';
+    if (body.Status === '02') {
+      const submitUrl = new URL(`${QTN_PROCESS_SERVICE_ROOT}/Submit`);
+      submitUrl.searchParams.set('SupplierQuotation', `'${quoteValue(quotationNumber)}'`);
+      await sapJson(await fetch(submitUrl, { method: 'POST', headers: writeHeaders, redirect: 'manual' }), 'Submit SAP supplier quotation');
+      const [saved] = await readQuotationHeaders(supplierNumber, rfqNumber, quotationNumber);
+      status = saved?.QTNLifecycleStatus || '';
+      if (!status || status === '01') throw new Error('SAP did not confirm the quotation submission. Check Quotation Tracking before retrying.');
+    }
     const warnings = [];
     if (body.HeaderRemarks) warnings.push('Header remarks are not available in the supplied SAP quotation API and were not saved.');
     if ((body.Items || []).some(item => item.SpecialConditions)) warnings.push('Special conditions are not available in the supplied SAP quotation item API and were not saved.');
@@ -484,25 +511,41 @@ async function saveSupplierQuotation(req, res, cors) {
     const response = { error: error.message || 'Quotation could not be saved.' };
     if (currentQuotationNumber) response.supplierQuotation = currentQuotationNumber;
     return send(res, error.statusCode || 502, JSON.stringify(response), undefined, cors);
+  } finally {
+    if (saveKey) activeQuotationSaves.delete(saveKey);
   }
 }
 
-async function getSupplierQuotationTracking(req, res, cors, quotationNumber = '') {
+async function getQuotationTracking(req, res, cors, quotationNumber, options, company = false) {
   const token = String(req.headers['x-supplier-access-token'] || '').trim();
-  if (!token) return send(res, 401, JSON.stringify({ error: 'A supplier invitation token is required.' }), undefined, cors);
+  if (!company && !token) return send(res, 401, JSON.stringify({ error: 'A supplier invitation token is required.' }), undefined, cors);
   if (!SAP_USERNAME || !SAP_PASSWORD) return send(res, 503, JSON.stringify({ error: 'SAP credentials are missing.' }), undefined, cors);
   try {
-    const supplier = await resolveRfqSupplierByAccessToken(token);
-    const headers = await readSapCollection(QTN_PROCESS_SERVICE_ROOT, 'A_SupplierQuotation', `?$select=SupplierQuotation,Supplier,RequestForQuotation,DocumentCurrency,CreationDate,QuotationSubmissionDate,QuotationLatestSubmissionDate,BindingPeriodValidityEndDate,QTNLifecycleStatus&$top=1000`);
-    const supplierHeaders = headers.filter(row => String(row.Supplier || '') === supplier.supplierNumber);
+    const supplier = company ? { supplierNumber: '' } : await resolveRfqSupplierByAccessToken(token);
+    const rfqNumber = company ? '' : options.get('rfq') || '';
+    const revision = !company && options.get('mode') === 'revise';
+    const statusOnly = !quotationNumber && Boolean(rfqNumber);
+    const scopedRfq = (revision || statusOnly) ? supplier.rfqNumber : '';
+    const quotationHeaders = scopedRfq && rfqNumber && scopedRfq !== rfqNumber ? []
+      : await readQuotationHeaders(supplier.supplierNumber, rfqNumber || scopedRfq, quotationNumber);
+    if (statusOnly) return send(res, 200, JSON.stringify({ results: quotationHeaders }), undefined, cors);
+    if (revision && !quotationNumber)
+      return send(res, 200, JSON.stringify({ results: quotationHeaders.filter(row => row.QTNLifecycleStatus === '01') }), undefined, cors);
+    const itemFields = 'SupplierQuotation,SupplierQuotationItem,PurchasingDocumentItemText,Material,RequestForQuotation,RequestForQuotationItem,ScheduleLineOrderQuantity,NetPriceAmount,NetPriceQuantity,NetAmount,DocumentCurrency,ScheduleLineDeliveryDate';
     if (quotationNumber) {
-      const header = supplierHeaders.find(row => String(row.SupplierQuotation || '') === quotationNumber);
+      const header = quotationHeaders.find(row => String(row.SupplierQuotation || '') === quotationNumber);
       if (!header) return send(res, 404, JSON.stringify({ error: 'The quotation was not found for this supplier.' }), undefined, cors);
-      const items = await readSapCollection(QTN_PROCESS_SERVICE_ROOT, 'A_SupplierQuotationItem', `?$select=SupplierQuotation,SupplierQuotationItem,PurchasingDocumentItemText,Material,RequestForQuotation,RequestForQuotationItem,ScheduleLineOrderQuantity,NetPriceAmount,NetPriceQuantity,NetAmount,DocumentCurrency,ScheduleLineDeliveryDate&$top=2000`);
+      if (revision && header.QTNLifecycleStatus !== '01')
+        return send(res, 409, JSON.stringify({ error: 'Only quotations In Preparation can be revised.' }), undefined, cors);
+      const params = new URLSearchParams({ $filter: `SupplierQuotation eq '${quotationNumber}'`, $select: itemFields });
+      const items = await readQuotationCollection('A_SupplierQuotationItem', params);
       return send(res, 200, JSON.stringify({ header, items: items.filter(item => String(item.SupplierQuotation || '') === quotationNumber) }), undefined, cors);
     }
-    const supplierNumbers = new Set(supplierHeaders.map(row => String(row.SupplierQuotation || '')));
-    const items = supplierNumbers.size ? await readSapCollection(QTN_PROCESS_SERVICE_ROOT, 'A_SupplierQuotationItem', `?$select=SupplierQuotation,SupplierQuotationItem,PurchasingDocumentItemText,Material,RequestForQuotation,RequestForQuotationItem,ScheduleLineOrderQuantity,NetPriceAmount,NetPriceQuantity,NetAmount,DocumentCurrency,ScheduleLineDeliveryDate&$top=2000`) : [];
+    const supplierNumbers = new Set(quotationHeaders.map(row => String(row.SupplierQuotation || '')));
+    const itemParams = new URLSearchParams({ $select: company ? 'SupplierQuotation,SupplierQuotationItem' : itemFields });
+    const items = !supplierNumbers.size ? [] : company
+      ? await readQuotationCollection('A_SupplierQuotationItem', itemParams)
+      : await readSapCollection(QTN_PROCESS_SERVICE_ROOT, 'A_SupplierQuotationItem', `?${itemParams}&$top=2000`);
     const itemsByQuotation = new Map();
     for (const item of items) {
       const number = String(item.SupplierQuotation || '');
@@ -510,7 +553,11 @@ async function getSupplierQuotationTracking(req, res, cors, quotationNumber = ''
       if (!itemsByQuotation.has(number)) itemsByQuotation.set(number, []);
       itemsByQuotation.get(number).push(item);
     }
-    const results = supplierHeaders.map(header => ({ ...header, items: itemsByQuotation.get(String(header.SupplierQuotation || '')) || [] }));
+    const results = quotationHeaders.map(header => ({
+      ...header,
+      ...(company ? { itemCount: itemsByQuotation.get(String(header.SupplierQuotation))?.length || 0 }
+        : { items: itemsByQuotation.get(String(header.SupplierQuotation)) || [] })
+    }));
     return send(res, 200, JSON.stringify({ results }), undefined, cors);
   } catch (error) {
     console.error('Supplier quotation tracking failed:', error.message);
@@ -874,6 +921,56 @@ async function getSupplierByAccessToken(accessToken) {
   return (Array.isArray(value?.results) ? value.results : Array.isArray(value) ? value : [value]).find(Boolean) || null;
 }
 
+async function readSupplierOnboardingStatus(req, res, cors, creation) {
+  const token = String(req.headers['x-supplier-access-token'] || '');
+  try {
+    const parent = await getSupplierByAccessToken(token);
+    if (!SAP_UUID.test(parent?.SAP_UUID) || parent.AccessToken !== token)
+      return send(res, 401, JSON.stringify({ error: 'A valid supplier onboarding invitation is required.' }), undefined, cors);
+
+    const uuid = parent.SAP_UUID.toLowerCase();
+    const filter = `SAP_PARENT_UUID eq guid'${uuid}'`;
+    async function readLog(entity, fields) {
+      let query = `?$filter=${encodeURIComponent(filter)}&$select=SAP_PARENT_UUID,${fields}`;
+      const results = [];
+      const selectedFields = fields.split(',');
+      const visited = new Set();
+      const endpoint = `${SERVICE_ROOT}/${entity}`;
+      while (query && !visited.has(query)) {
+        visited.add(query);
+        const page = await sapJson(await fetch(endpoint + query, { headers: sapAuthHeaders() }), 'Read SAP onboarding history');
+        for (const row of page.results || []) {
+          if (String(row.SAP_PARENT_UUID).toLowerCase() === uuid)
+            results.push(Object.fromEntries(selectedFields.map(field => [field, row[field]])));
+        }
+        if (!page.__next) break;
+        const params = new URL(page.__next, endpoint).searchParams;
+        params.set('$filter', filter);
+        params.set('$select', `SAP_PARENT_UUID,${fields}`);
+        query = `?${params}`;
+      }
+      return results;
+    }
+
+    const response = {
+      onboarding: { ID: parent.ID, REQID: parent.REQID, SupplierName: parent.SupplierName, Status: parent.Status, Status_Text: parent.Status_Text }
+    };
+    if (creation) {
+      response.creation = await readLog('YY1_SAPCREATION_SUPPLIER_ONBOA', 'BPNumber,SupplierNumber,PostingStatus,PostingStatus_Text,ErrorMessage');
+    } else {
+      const fields = 'ActionID,Status,Status_Text,ActionTakenBy,ActionTakenOn';
+      [response.purchase, response.finance] = await Promise.all([
+        readLog('YY1_PURCHASEAPPROVAL_SUPPLI000', `${fields},PurchaseApprComment`),
+        readLog('YY1_FINANCEAPPROVAL_SUPPLIER_O', `${fields},FinanceApprComment`)
+      ]);
+    }
+    return send(res, 200, JSON.stringify(response), undefined, cors);
+  } catch (error) {
+    console.error('Supplier onboarding status lookup failed:', error.message);
+    return send(res, 502, JSON.stringify({ error: 'Could not load onboarding status from SAP.' }), undefined, cors);
+  }
+}
+
 async function hasAddressCorrectionIssue(parent) {
   const uuid = String(parent?.SAP_UUID || '').toLowerCase();
   if (!/^[\da-f-]{36}$/i.test(uuid)) return false;
@@ -957,6 +1054,7 @@ const server = http.createServer(async (req, res) => {
     const top = Number(url.searchParams.get('$top') || 50);
     if (!Number.isInteger(top) || top < 1 || top > 100) return send(res, 400, JSON.stringify({ error: 'Open PO page size must be between 1 and 100.' }), undefined, cors);
     url.searchParams.set('$top', String(top));
+    const isSummary = entity === 'OpenPOItemHistorySum' || entity === 'OpenPOItemScheduleSum';
     try {
       if (supplierContext) {
         const accessToken = String(req.headers['x-supplier-access-token'] || url.searchParams.get('token') || '').trim();
@@ -964,7 +1062,22 @@ const server = http.createServer(async (req, res) => {
         const supplier = await resolveRfqSupplierByAccessToken(accessToken);
         const supplierFilter = `Supplier eq '${String(supplier.supplierNumber).replace(/'/g, "''")}'`;
         const requestedFilter = url.searchParams.get('$filter');
-        url.searchParams.set('$filter', requestedFilter ? `(${supplierFilter}) and (${requestedFilter})` : supplierFilter);
+        if (isSummary) {
+          // SAP exposes Supplier on the order header, but neither summary exposes it.
+          const purchaseOrder = /^PurchaseOrder eq '(\d{1,10})'$/.exec(requestedFilter || '')?.[1];
+          if (!purchaseOrder) return send(res, 400, JSON.stringify({ error: 'A single purchase order number is required for supplier summaries.' }), undefined, cors);
+          const orderFilter = `PurchaseOrder eq '${purchaseOrder}'`;
+          const ownershipParams = new URLSearchParams({ $filter: `${orderFilter} and ${supplierFilter}`, $top: '1' });
+          const ownership = await fetch(`${OPEN_PO_SERVICE_ROOT}/OpenPOHeader?${ownershipParams}`, {
+            headers: sapAuthHeaders(), signal: AbortSignal.timeout(30000)
+          });
+          const header = await sapJson(ownership, 'Verify SAP purchase order ownership');
+          if (!header.value?.some(row => row.PurchaseOrder === purchaseOrder && row.Supplier === supplier.supplierNumber))
+            return send(res, 403, JSON.stringify({ error: 'This purchase order is unavailable for your supplier account.' }), undefined, cors);
+          url.searchParams.set('$filter', orderFilter);
+        } else {
+          url.searchParams.set('$filter', requestedFilter ? `(${supplierFilter}) and (${requestedFilter})` : supplierFilter);
+        }
       }
       url.searchParams.delete('poInbox');
       const upstream = await fetch(`${OPEN_PO_SERVICE_ROOT}/${entity}?${url.searchParams}`, { headers: sapAuthHeaders(), signal: AbortSignal.timeout(30000) });
@@ -972,6 +1085,8 @@ const server = http.createServer(async (req, res) => {
       if (payload['@odata.nextLink']) {
         const next = new URL(payload['@odata.nextLink'], `${OPEN_PO_SERVICE_ROOT}/${entity}`);
         if (next.origin !== new URL(OPEN_PO_SERVICE_ROOT).origin || next.pathname !== new URL(`${OPEN_PO_SERVICE_ROOT}/${entity}`).pathname) throw new Error('SAP returned an unexpected Open PO continuation link.');
+        if (supplierContext && isSummary)
+          next.searchParams.set('$filter', url.searchParams.get('$filter'));
         payload['@odata.nextLink'] = `/api/open-po/${entity}${next.search}`;
       }
       return send(res, upstream.status, JSON.stringify(payload), undefined, cors);
@@ -980,19 +1095,42 @@ const server = http.createServer(async (req, res) => {
       return send(res, 502, JSON.stringify({ error: sapConnectionError(error) }), undefined, cors);
     }
   }
+  if (url.pathname === '/api/supplier/onboarding-status' || url.pathname === '/api/supplier/sap-creation-status') {
+    const cors = corsHeaders(req);
+    if (req.method !== 'GET') return send(res, 405, JSON.stringify({ error: 'GET is required.' }), undefined, cors);
+    return readSupplierOnboardingStatus(req, res, cors, url.pathname.endsWith('/sap-creation-status'));
+  }
   if (url.pathname === '/api/rfq/quotation') {
     const cors = corsHeaders(req);
     if (req.method === 'OPTIONS') { res.writeHead(204, { ...cors, 'Access-Control-Max-Age': '600' }); return res.end(); }
     if (req.method !== 'POST') return send(res, 405, JSON.stringify({ error: 'POST is required.' }), undefined, cors);
     return saveSupplierQuotation(req, res, cors);
   }
+  const companySignIn = url.pathname === '/company/quotation-tracking';
+  const companyQuotationPath = url.pathname.match(/^\/company\/api\/quotations(?:\/(\d{1,10}))?$/);
+  if (companySignIn || companyQuotationPath) {
+    if (req.method !== 'GET') return send(res, 405, JSON.stringify({ error: 'Quotation tracking is read-only.' }));
+    if (req.headers['x-supplier-access-token'] || url.searchParams.has('token'))
+      return send(res, 403, JSON.stringify({ error: 'Company quotations require company sign-in.' }));
+    const username = process.env.COMPANY_PORTAL_USERNAME;
+    const password = process.env.COMPANY_PORTAL_PASSWORD;
+    if (!username || !password)
+      return send(res, 503, JSON.stringify({ error: 'Company sign-in has not been configured.' }));
+    const expected = Buffer.from(`Basic ${Buffer.from(`${username}:${password}`).toString('base64')}`);
+    const provided = Buffer.from(req.headers.authorization || '');
+    if (provided.length !== expected.length || !timingSafeEqual(provided, expected))
+      return send(res, 401, JSON.stringify({ error: 'Company sign-in is required.' }), undefined,
+        companySignIn ? { 'WWW-Authenticate': 'Basic realm="Supplier Connect Company", charset="UTF-8"' } : {});
+    if (companySignIn) return send(res, 303, '', undefined, { Location: '/#/rfq/quotation-tracking' });
+    return getQuotationTracking(req, res, {}, companyQuotationPath[1] || '', url.searchParams, true);
+  }
   if (url.pathname === '/api/rfq/quotations' || url.pathname.startsWith('/api/rfq/quotations/')) {
     const cors = corsHeaders(req);
     if (req.method === 'OPTIONS') { res.writeHead(204, { ...cors, 'Access-Control-Max-Age': '600' }); return res.end(); }
     if (req.method !== 'GET') return send(res, 405, JSON.stringify({ error: 'Quotation tracking is read-only.' }), undefined, cors);
-    const quotationNumber = url.pathname === '/api/rfq/quotations' ? '' : decodeURIComponent(url.pathname.slice('/api/rfq/quotations/'.length));
+    const quotationNumber = url.pathname.slice('/api/rfq/quotations/'.length);
     if (quotationNumber && !/^\d{1,10}$/.test(quotationNumber)) return send(res, 400, JSON.stringify({ error: 'Invalid supplier quotation number.' }), undefined, cors);
-    return getSupplierQuotationTracking(req, res, cors, quotationNumber);
+    return getQuotationTracking(req, res, cors, quotationNumber, url.searchParams);
   }
   if (url.pathname === '/api/rfq/supplier') {
     const cors = corsHeaders(req);
@@ -1287,6 +1425,8 @@ const server = http.createServer(async (req, res) => {
   if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, 'Method not allowed', 'text/plain; charset=utf-8');
   let requestedPath;
   try { requestedPath = decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname); } catch { return send(res, 400, 'Bad request', 'text/plain; charset=utf-8'); }
+  if (requestedPath !== '/index.html' && !/^\/(?:assets|css|js)\/(?:[\w-]+\/)*[\w.-]+\.(?:css|js|json|png|jpe?g|svg|webp|gif|ico)$/i.test(requestedPath))
+    return send(res, 404, 'Not found', 'text/plain; charset=utf-8');
   const filePath = path.resolve(ROOT, `.${requestedPath}`);
   if (!filePath.startsWith(ROOT + path.sep) || !fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) return send(res, 404, 'Not found', 'text/plain; charset=utf-8');
   const contentType = MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream';
