@@ -167,6 +167,11 @@
       window.RfqQuotation.render(content, recordId ? {RequestForQuotation:recordId} : {}, () => setActive('rfq'));
       return;
     }
+    if (current === 'rfq' && detail.title === 'Submit Quotation' && !emailMode) {
+      if (recordId) window.RfqQuotation.render(content, {RequestForQuotation:recordId}, () => window.RfqQuotation.renderCompanyList(content, () => setActive('rfq')), '', true);
+      else window.RfqQuotation.renderCompanyList(content, () => setActive('rfq'));
+      return;
+    }
     if (current === 'rfq' && detail.title === 'Revise Quotation' && emailMode) {
       window.QuotationTracking.render(content, () => setActive('rfq'), recordId, true);
       return;
