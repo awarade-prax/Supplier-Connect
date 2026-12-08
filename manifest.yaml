@@ -1,8 +1,8 @@
 applications:
   - name: supplier-connect-portal
     path: .
-    memory: 128M
-    disk_quota: 256M
+    memory: 256M
+    disk_quota: 1G
     instances: 1
     buildpacks:
       - nodejs_buildpack
@@ -14,3 +14,9 @@ applications:
     env:
       NODE_ENV: production
       PORTAL_BASE_URL: https://supplier-connect-portal-praxisinfosolutions.cfapps.in30.hana.ondemand.com
+      SAP_BP_ODATA_SERVICE_ROOT: https://my426023-api.s4hana.cloud.sap/sap/opu/odata/sap/API_BUSINESS_PARTNER
+      SAP_ODATA_SERVICE_ROOT: https://my426023-api.s4hana.cloud.sap/sap/opu/odata/sap/YY1_SUPPLIER_ONBOARDING_CDS
+      SAP_PASSWORD: ((SAP_PASSWORD))
+      SAP_USERNAME: ((SAP_USERNAME))
+      SAP_RFQ_ODATA_SERVICE_ROOT: https://my426023-api.s4hana.cloud.sap/sap/opu/odata/sap/Z_RFQ_SUPP_PORTAL_SB
+      SAP_RFQ_PORTAL_ODATA_SERVICE_ROOT: https://my426023-api.s4hana.cloud.sap/sap/opu/odata/sap/YY1_RFQ_PORTAL_CDS
