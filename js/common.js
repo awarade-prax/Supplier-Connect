@@ -12,5 +12,57 @@ window.Portal = (()=>{
  async function odata(entity,{method='GET',query='',body,headers={}}={}){const supplierToken=new URLSearchParams(location.search).get('token');const requestHeaders={Accept:'application/json',...(supplierToken?{'X-Supplier-Access-Token':supplierToken}:{}),...headers};const options={method,headers:requestHeaders};if(body!==undefined){options.headers['Content-Type']='application/json';options.body=JSON.stringify(body)}const response=await fetch(`/api/odata/${encodeURIComponent(entity)}${query}`,options);const text=await response.text();let result=null;if(text){try{result=JSON.parse(text)}catch{result=text}}if(!response.ok){const message=result?.error?.message?.value||result?.error?.message||(typeof result?.error==='string'?result.error:'')||result?.message||`OData request failed (${response.status})`;throw new Error(message)}return result}
  async function rfqOdata(entity,{query=''}={}){const token=new URLSearchParams(location.search).get('token');const response=await fetch(`/api/rfq/odata/${encodeURIComponent(entity)}${query}`,{headers:{Accept:'application/json',...(token?{'X-Supplier-Access-Token':token}:{})}});const text=await response.text();let result=null;if(text){try{result=JSON.parse(text)}catch{result=text}}if(!response.ok){const message=result?.error?.message?.value||result?.error?.message||(typeof result?.error==='string'?result.error:'')||result?.message||`RFQ OData request failed (${response.status})`;throw new Error(message)}return result}
  async function rfqSupplierList({query=''}={}){const token=new URLSearchParams(location.search).get('token');const response=await fetch(`/api/rfq/supplier${query}`,{headers:{Accept:'application/json',...(token?{'X-Supplier-Access-Token':token}:{})}});const text=await response.text();let result=null;if(text){try{result=JSON.parse(text)}catch{result=text}}if(!response.ok){const message=result?.error?.message?.value||result?.error?.message||(typeof result?.error==='string'?result.error:'')||result?.message||`Supplier RFQ request failed (${response.status})`;throw new Error(message)}return result}
- return{$,escapeHtml,iconTile,bindTiles,odata,rfqOdata,rfqSupplierList,showModal,markFormClean};
+ let actionDialogQueue = Promise.resolve();
+ function showActionResult(title, message, { details = [], button = 'Close' } = {}) {
+  const show = () => new Promise(resolve => {
+   const root = $('#dialog-root');
+   const trigger = document.activeElement;
+   const content = `<div class="modal-content">
+    <div class="modal-header">
+     <h2 class="modal-title fs-5" id="action-result-title">${escapeHtml(title)}</h2>
+     <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+    </div>
+    <div class="modal-body">
+     <p class="${details.length ? '' : 'mb-0'}">${escapeHtml(message)}</p>
+     ${details.length ? `<ul class="mb-0">${details.map(detail => `<li>${escapeHtml(detail)}</li>`).join('')}</ul>` : ''}
+    </div>
+    <div class="modal-footer">
+     <button type="button" class="button-primary" data-bs-dismiss="modal">${escapeHtml(button)}</button>
+    </div>
+   </div>`;
+   let dismissed = false;
+   const remove = element => {
+    if (dismissed) return;
+    dismissed = true;
+    element.remove();
+    if (trigger?.isConnected) trigger.focus();
+    resolve();
+   };
+   if (window.bootstrap?.Modal) {
+    root.innerHTML = `<div class="modal fade quotation-result-modal" tabindex="-1" aria-labelledby="action-result-title" aria-hidden="true">
+     <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">${content}</div>
+    </div>`;
+    const element = root.firstElementChild;
+    const modal = window.bootstrap.Modal.getOrCreateInstance(element);
+    element.addEventListener('hidden.bs.modal', () => { modal.dispose(); remove(element); }, { once: true });
+    modal.show();
+   } else {
+    const dialog = document.createElement('dialog');
+    dialog.className = 'card quotation-result-modal';
+    dialog.setAttribute('aria-labelledby', 'action-result-title');
+    dialog.innerHTML = content;
+    dialog.addEventListener('close', () => remove(dialog), { once: true });
+    dialog.querySelectorAll('button').forEach(control => control.addEventListener('click', () => {
+     dialog.close();
+     remove(dialog);
+    }));
+    root.replaceChildren(dialog);
+    dialog.showModal();
+   }
+  });
+  const result = actionDialogQueue.then(show);
+  actionDialogQueue = result.catch(() => {});
+  return result;
+ }
+ return{$,escapeHtml,iconTile,bindTiles,odata,rfqOdata,rfqSupplierList,showModal,showActionResult,markFormClean};
 })();

@@ -480,8 +480,7 @@ test('Repeat RFQ invitations cannot create or revise an existing quotation throu
     cwd: path.join(__dirname, '..'),
     env: { ...process.env, PORT: '0', SAP_USERNAME: 'test', SAP_PASSWORD: 'test',
       SAP_ODATA_SERVICE_ROOT: root, SAP_RFQ_ODATA_SERVICE_ROOT: root,
-      SAP_RFQ_PORTAL_ODATA_SERVICE_ROOT: root, SAP_QTN_PROCESS_SERVICE_ROOT: root,
-      COMPANY_PORTAL_USERNAME: 'test-company', COMPANY_PORTAL_PASSWORD: 'test-company-password' },
+      SAP_RFQ_PORTAL_ODATA_SERVICE_ROOT: root, SAP_QTN_PROCESS_SERVICE_ROOT: root },
     stdio: ['ignore', 'pipe', 'pipe']
   });
   t.after(() => child.kill());
@@ -497,6 +496,9 @@ test('Repeat RFQ invitations cannot create or revise an existing quotation throu
   });
   const base = `http://127.0.0.1:${port}/api/rfq`;
   const read = suffix => fetch(base + '/quotations' + suffix, { headers: { 'X-Supplier-Access-Token': replacementToken } });
+  const companyBidders = await fetch(`${base}/odata/RFQ_Bidder?$filter=${encodeURIComponent(`RequestForQuotation eq '${rfq}'`)}`);
+  assert.equal(companyBidders.status, 200);
+  assert.deepEqual((await companyBidders.json()).d.results, [{ Supplier: seller, RequestForQuotation: rfq }]);
   const save = (body, accessToken = replacementToken) => fetch(base + '/quotation', {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Supplier-Access-Token': accessToken },
     body: JSON.stringify({ RFQNumber: rfq, QuotationSubmissionDate: '2026-12-01', ...body })
@@ -507,20 +509,13 @@ test('Repeat RFQ invitations cannot create or revise an existing quotation throu
   assert.equal((await draft.json()).status, '01');
   assert.equal((await save({ Status: '02' })).status, 409);
   const companyUrl = `http://127.0.0.1:${port}/company/api/quotations`;
-  const authorization = 'Basic ' + Buffer.from('test-company:test-company-password').toString('base64');
-  const companyHeaders = { Authorization: authorization };
   const anonymousCompanyList = await fetch(companyUrl);
-  assert.equal(anonymousCompanyList.status, 401);
+  assert.equal(anonymousCompanyList.status, 200);
   assert.equal(anonymousCompanyList.headers.get('www-authenticate'), null);
-  const signIn = await fetch(`http://127.0.0.1:${port}/company/quotation-tracking`);
-  assert.equal(signIn.status, 401);
-  assert.match(signIn.headers.get('www-authenticate'), /^Basic /);
-  assert.equal((await fetch(companyUrl, { headers: { ...companyHeaders, 'X-Supplier-Access-Token': token } })).status, 403);
+  assert.equal((await fetch(companyUrl, { headers: { 'X-Supplier-Access-Token': token } })).status, 403);
   assert.equal((await fetch(`http://127.0.0.1:${port}/.env`)).status, 404);
-  const companyList = await fetch(companyUrl, { headers: companyHeaders });
-  assert.equal(companyList.status, 200);
-  assert.deepEqual((await companyList.json()).results.map(row => [row.SupplierQuotation, row.itemCount]), [[foreign.SupplierQuotation, 0], [number, 1]]);
-  const companyDetail = await fetch(companyUrl + '/' + number, { headers: companyHeaders });
+  assert.deepEqual((await anonymousCompanyList.json()).results.map(row => [row.SupplierQuotation, row.itemCount]), [[foreign.SupplierQuotation, 0], [number, 1]]);
+  const companyDetail = await fetch(companyUrl + '/' + number);
   assert.equal(companyDetail.status, 200);
   assert.equal((await companyDetail.json()).items[0].NetPriceAmount, '10.00');
 
@@ -542,3 +537,219 @@ test('Repeat RFQ invitations cannot create or revise an existing quotation throu
   }
   assert.deepEqual(writes, ['CreateFromRFQ', 'A_SupplierQuotationItem', 'A_SupplierQuotationItem', 'Submit']);
 });
+
+async function verifyQuotationFlow(t, supplierView) {
+  const rfq = '7000000024';
+  const supplier = '1000203';
+  const number = '8000000011';
+  const uuid = '11111111-1111-1111-1111-111111111111';
+  const invitationToken = 'rfq_' + 'c'.repeat(64);
+  const day = '/Date(1796083200000)/';
+  const calls = [];
+  let quotation;
+  const parents = [];
+  const children = [];
+  const items = ['10', '20'].map((key, index) => ({
+    SupplierQuotationItem: String(Number(key) + 20),
+    RequestForQuotationItem: key.padStart(5, '0'),
+    PurchasingDocumentItemText: `Material ${index + 1}`,
+    DocumentCurrency: 'INR'
+  }));
+  let rejectSecondChild = true;
+  const upstream = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    const entity = url.pathname.split('/').pop();
+    const reply = data => res.end(JSON.stringify({ d: data }));
+    res.setHeader('Content-Type', 'application/json');
+    if (req.headers['x-csrf-token'] === 'Fetch') {
+      res.setHeader('X-CSRF-Token', 'csrf');
+      return reply({ results: [] });
+    }
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks)) : {};
+    if (entity === 'RFQ_Header') return reply({ results: [{ RequestForQuotation: rfq, QuotationDeadline: '2026-12-31', DocumentCurrency: 'INR' }] });
+    if (entity === 'RFQ_Bidder') return reply({ results: [{ Supplier: supplier }] });
+    if (entity === 'YY1_ITEMNODE_RFQ_PORTAL') {
+      return reply({ results: [{ AccessToken: invitationToken, SAP_UUID: uuid, Supplier: supplier, RFQNumber: rfq }] });
+    }
+    if (entity === 'Bidderwise_Open_RFQ') {
+      const filter = url.searchParams.get('$filter');
+      assert.ok(filter.includes(`Supplier eq '${supplier}'`));
+      assert.ok(filter.includes(`RequestForQuotation eq '${rfq}'`));
+      return reply({ __count: '1', results: [{ Supplier: supplier, RequestForQuotation: rfq, SupplierName: 'Invited bidder' }] });
+    }
+    if (entity === 'A_SupplierQuotation') return reply({ results: [
+      { SupplierQuotation: '8000000099', QTNLifecycleStatus: '01' },
+      ...(quotation ? [quotation] : [])
+    ] });
+    if (entity === 'CreateFromRFQ' && req.method === 'POST') {
+      calls.push('create');
+      assert.equal(url.searchParams.get('QuotationSubmissionDate'), "datetime'2026-12-01T00:00:00'");
+      assert.equal(url.searchParams.get('Supplier'), `'${supplier}'`);
+      quotation = { SupplierQuotation: number, Supplier: supplier, RequestForQuotation: rfq, QuotationSubmissionDate: day, QTNLifecycleStatus: '01', DocumentCurrency: 'INR' };
+      return reply({ CreateFromRFQ: { SupplierQuotation: number } });
+    }
+    if (entity === 'to_SupplierQuotationItem') {
+      calls.push(url.searchParams.has('$select') ? 'read keys' : 'read items');
+      return reply({ results: items });
+    }
+    if (entity.startsWith('A_SupplierQuotationItem(') && req.method === 'PATCH') {
+      const item = items.find(item => entity.includes(`SupplierQuotationItem='${item.SupplierQuotationItem}'`));
+      assert.ok(item);
+      calls.push(`patch ${item.SupplierQuotationItem}`);
+      Object.assign(item, body);
+      return reply({});
+    }
+    if (entity === `A_SupplierQuotation('${number}')`) {
+      if (req.method === 'PATCH') {
+        calls.push('patch header');
+        Object.assign(quotation, body);
+        return reply({});
+      }
+      calls.push('read header');
+      return reply(quotation);
+    }
+    if (entity === 'Submit') {
+      calls.push('submit');
+      quotation.QTNLifecycleStatus = '02';
+      return reply({});
+    }
+    if (entity === 'YY1_QUOTATIONPORTAL') {
+      if (req.method === 'GET') return reply({ results: parents });
+      calls.push('post CBO');
+      assert.equal(body.QuotationSubmissionDate, day);
+      assert.equal(body.BindingPeriodValidityEndDate, null);
+      assert.equal(body.IncotermsLocation1, "Supplier's depot");
+      assert.equal(body.QuotationStatus, '02');
+      assert.equal(body.Supplier, supplier);
+      const parent = { ...body, SAP_UUID: parents.length ? '22222222-2222-2222-2222-222222222222' : uuid };
+      parents.push(parent);
+      return reply(parent);
+    }
+    if (entity.startsWith('YY1_QUOTATIONPORTAL(') && req.method === 'PATCH') {
+      const parent = parents.find(row => entity.includes(row.SAP_UUID));
+      assert.ok(parent);
+      Object.assign(parent, body);
+      return reply({});
+    }
+    if (entity === 'YY1_QUOTATIONITEM_QUOTATIONPOR') {
+      const parentUuid = url.searchParams.get('$filter').split("'")[1];
+      return reply({ results: children.filter(item => item.SAP_PARENT_UUID === parentUuid) });
+    }
+    if (entity.startsWith('YY1_QUOTATIONITEM_QUOTATIONPOR(') && req.method === 'PATCH') {
+      Object.assign(children[0], body);
+      return reply({});
+    }
+    if (entity === 'to_QuotationItem' && req.method === 'POST') {
+      if (body.SupplierQuotationItem === '40' && rejectSecondChild) {
+        rejectSecondChild = false;
+        res.statusCode = 500;
+        return reply({});
+      }
+      assert.equal(body.ScheduleLineDeliveryDate, '/Date(1798675200000)/');
+      const parentUuid = url.pathname.split("'")[1];
+      children.push({ ...body, SAP_UUID: uuid, SAP_PARENT_UUID: parentUuid });
+      return reply({});
+    }
+    res.statusCode = 404;
+    return reply({});
+  });
+  upstream.listen(0, '127.0.0.1');
+  await once(upstream, 'listening');
+  t.after(() => { upstream.closeAllConnections(); upstream.close(); });
+  const root = `http://127.0.0.1:${upstream.address().port}/sap`;
+  const child = spawn(process.execPath, ['server.js'], {
+    cwd: path.join(__dirname, '..'),
+    env: { ...process.env, PORT: '0', SAP_USERNAME: 'test', SAP_PASSWORD: 'test',
+      SAP_ODATA_SERVICE_ROOT: root, SAP_RFQ_ODATA_SERVICE_ROOT: root, SAP_RFQ_PORTAL_ODATA_SERVICE_ROOT: root,
+      SAP_QUOTATION_CBO_SERVICE_ROOT: root, SAP_QTN_PROCESS_SERVICE_ROOT: root },
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+  t.after(() => child.kill());
+  const port = await new Promise((resolve, reject) => {
+    child.stdout.on('data', chunk => {
+      const match = chunk.toString().match(/listening on port (\d+)/);
+      if (match) resolve(match[1]);
+    });
+    child.once('error', reject);
+    child.once('exit', code => reject(new Error(`Test server exited: ${code}`)));
+  });
+  const supplierHeaders = { 'X-Supplier-Access-Token': invitationToken };
+  const api = `http://127.0.0.1:${port}/api`;
+  const save = (number = rfq, invitation = supplierHeaders) => fetch(api + (supplierView ? '/rfq/quotation/from-rfq' : '/company/rfq/quotation'), {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...(supplierView ? invitation : {}) },
+    body: JSON.stringify({
+      RFQNumber: number, Supplier: supplierView ? 'tampered' : supplier, QuotationSubmissionDate: '2026-12-01',
+      SupplyLocation: "Supplier's depot", HeaderRemarks: 'Test quote', Status: '02',
+      Items: items.map(item => ({
+        RFQItem: item.RequestForQuotationItem, Price: '12.50', QuotedQuantity: '40',
+        DeliveryDate: '2026-12-31', SpecialConditions: 'Keep dry'
+      }))
+    })
+  });
+
+  if (supplierView) {
+    const url = api + '/rfq/odata/Bidderwise_Open_RFQ?$inlinecount=allpages';
+    assert.equal((await fetch(url)).status, 404);
+    const list = await fetch(url, { headers: supplierHeaders });
+    const openRfqs = await list.json();
+    assert.equal(list.status, 200, JSON.stringify(openRfqs));
+    assert.equal(openRfqs.d.results[0].SupplierName, 'Invited bidder');
+    assert.equal((await save(rfq, {})).status, 401);
+    assert.equal((await save('7000000099')).status, 403);
+  }
+  const failure = await save();
+  assert.equal(failure.status, 502);
+  assert.equal((await failure.json()).supplierQuotation, number);
+  assert.equal(parents[0].IsLatest, false);
+  assert.equal(children.length, 1);
+  assert.deepEqual(calls, ['create', 'patch header', 'read keys', 'patch 30', 'patch 40', 'read items', 'submit', 'read header', 'post CBO']);
+  const retry = await save();
+  const result = await retry.json();
+  assert.equal(retry.status, 200, JSON.stringify(result));
+  assert.equal(result.supplierQuotation, number);
+  assert.equal(result.cbo.itemCount, 2);
+  assert.equal(parents[0].IsLatest, true);
+  assert.equal(children.length, 2);
+  assert.equal(children[0].NetPriceAmount, '12.50');
+  assert.equal(children[0].ItemRemarks, 'Keep dry');
+  assert.equal(calls.filter(call => call === 'create').length, 1);
+  assert.equal(calls.filter(call => call === 'submit').length, 1);
+  assert.equal((await save()).status, 409);
+
+  const base = `http://127.0.0.1:${port}/company/api/quotations`;
+  const detail = `${base}/${number}?mode=revise`;
+  assert.equal((await fetch(detail)).status, 200);
+  assert.equal((await fetch(detail, { method: 'PATCH', headers: { 'X-Supplier-Access-Token': 'test-token' } })).status, 403);
+  const beforeList = calls.length;
+  const list = await fetch(`${base}?mode=revise`);
+  assert.equal(list.status, 200);
+  assert.deepEqual((await list.json()).results.map(row => row.SupplierQuotation), [number]);
+  assert.equal(calls.length, beforeList);
+  assert.equal((await fetch(detail).then(response => response.json())).items[0].NetPriceAmount, '12.50');
+  const revised = await fetch(detail, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ PaymentTerms: '0001', Items: [{ SupplierQuotationItem: '30', NetPriceAmount: '15.250' }] })
+  });
+  const revisedResult = await revised.json();
+  assert.equal(revised.status, 200, JSON.stringify(revisedResult));
+  assert.equal(revisedResult.cbo.versionNo, '002');
+  assert.deepEqual(parents.map(row => row.IsLatest), [false, true]);
+  assert.equal(parents[1].HeaderRemarks, 'Test quote');
+  assert.equal(parents[1].PaymentTerms, '0001');
+  assert.equal(children.length, 4);
+  assert.equal(children[0].NetPriceAmount, '12.50');
+  assert.equal(children[2].NetPriceAmount, '15.250');
+  assert.equal(children[2].ItemRemarks, 'Keep dry');
+  const reloaded = await fetch(detail).then(response => response.json());
+  assert.equal(reloaded.header.PaymentTerms, '0001');
+  assert.equal(reloaded.items[0].NetPriceAmount, '15.250');
+  assert.equal(calls.filter(call => call === 'create').length, 1);
+  assert.equal(calls.filter(call => call === 'submit').length, 1);
+}
+
+test('Company quotation saves SAP values to the CBO, resumes a partial copy, and versions submitted revisions',
+  { timeout: 10000 }, t => verifyQuotationFlow(t, false));
+test('Supplier quotation uses the invited bidder and shares the SAP and CBO save workflow',
+  { timeout: 10000 }, t => verifyQuotationFlow(t, true));

@@ -101,21 +101,40 @@
     content.innerHTML=`<div class="approval-toolbar"><button type="button" class="button-secondary" data-list-back>‹ &nbsp;Back to Supplier Onboardings</button><div class="approval-toolbar-actions">${stage?stage.actions.map(action=>`<button type="button" class="${action==='Approved'?'button-primary':'button-secondary'}" data-open-decision="${action}">${action==='Approved'?'Approve':action==='Rejected'?'Reject':'Send Back'}</button>`).join(''):''}</div></div><div class="approval-detail-summary card"><div>${cell('Supplier Name',parent.SupplierName)}${cell('Supplier Email',parent.SupplierEmail)}${cell('Purchasing Organization',parent.PurchasingOrganization)}${cell('Supplier Category',parent.SupplierCategory)}${cell('Request ID',parent.REQID||parent.ID)}${cell('Submitted',dateFor(parent.SAP_CreatedDateTime))}</div><span class="approval-status" data-status="${esc(String(parent.Status||'1'))}">${esc(statusFor(parent))}</span></div><div class="approval-detail-grid-layout"><div class="approval-detail-loading" role="status">Loading supplier details…</div></div><div class="modal fade" tabindex="-1" aria-labelledby="approval-modal-title" aria-hidden="true" data-approval-modal><div class="modal-dialog modal-dialog-centered"><div class="modal-content"><div class="modal-header"><h2 class="modal-title fs-5" id="approval-modal-title">Confirm decision</h2><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div><div class="modal-body"><section class="approval-modal-description"><strong data-decision-summary></strong><p data-decision-description></p></section><label for="approval-comment" class="form-label">Comment <span class="text-secondary">(optional, up to 500 characters)</span></label><textarea class="form-control" id="approval-comment" maxlength="500" rows="4" placeholder="Add a comment for the supplier"></textarea><div class="approval-modal-message" role="status" aria-live="polite"></div></div><div class="modal-footer"><button type="button" class="button-secondary" data-bs-dismiss="modal">Cancel</button><button type="button" class="button-primary" data-confirm-decision>Confirm</button></div></div></div></div>`;
     content.querySelector('[data-list-back]').addEventListener('click',back);
     const modalElement=content.querySelector('[data-approval-modal]');const modal=bootstrap.Modal.getOrCreateInstance(modalElement);let selectedDecision='';
+    let savingDecision = false;
+    modalElement.addEventListener('hide.bs.modal', event => { if (savingDecision) event.preventDefault(); });
+    const closeDecision = async () => {
+      savingDecision = false;
+      if (!modalElement.classList.contains('show')) return;
+      const hidden = new Promise(resolve => modalElement.addEventListener('hidden.bs.modal', resolve, { once: true }));
+      modal.hide();
+      await hidden;
+    };
     const descriptions={Approved:stage?.name==='Finance'?'Finance approval will create the supplier as a Business Partner in SAP.':'Purchase approval will move this onboarding to Finance review.',Rejected:'This decision rejects the onboarding at the current review stage.', 'Sent Back':'This decision returns the onboarding to the supplier for corrections.'};
     content.querySelectorAll('[data-open-decision]').forEach(button=>button.addEventListener('click',()=>{selectedDecision=button.dataset.openDecision;content.querySelector('[data-decision-summary]').textContent=`${stage.name}: ${selectedDecision==='Approved'?'Approve':selectedDecision==='Rejected'?'Reject':'Send Back'} ${parent.SupplierName||'this supplier'}?`;content.querySelector('[data-decision-description]').textContent=descriptions[selectedDecision];content.querySelector('[data-confirm-decision]').disabled=false;content.querySelector('.approval-modal-message').textContent='';content.querySelector('#approval-comment').value='';modal.show()}));
     content.querySelector('[data-confirm-decision]').addEventListener('click',()=>submitDecision(selectedDecision));
     async function submitDecision(decision){
       const message=content.querySelector('.approval-modal-message');
       const confirm=content.querySelector('[data-confirm-decision]');
+      if (savingDecision) return;
+      savingDecision = true;
       confirm.disabled=true;message.textContent=`Saving ${decision.toLowerCase()}…`;
       try{
         const response=await fetch('/api/approvals/decision',{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json'},body:JSON.stringify({uuid:parent.SAP_UUID,decision,comment:content.querySelector('#approval-comment')?.value||''})});
         const result=await response.json().catch(()=>({}));
         if(!response.ok)throw new Error(result.error||`Approval could not be saved (${response.status}).`);
-        const hidden=new Promise(resolve=>modalElement.addEventListener('hidden.bs.modal',resolve,{once:true}));modal.hide();await hidden;
+        await closeDecision();
+        await Portal.showActionResult(result.creationError ? 'SAP supplier creation needs attention' : 'Decision saved',
+          result.creationError || `The ${decision.toLowerCase()} decision for ${parent.SupplierName || 'this supplier'} was saved.`);
+        if (!modalElement.isConnected) return;
         Portal.setRoute('registration','Supplier Approvals');
-        await renderList(content,back,result.creationError?`Finance approval was saved, but SAP supplier creation needs attention: ${result.creationError}`:'');
-      }catch(error){message.textContent=error.message;confirm.disabled=false}
+        await renderList(content,back,result.creationError?`SAP supplier creation needs attention. ${result.creationError}`:'');
+      }catch(error){
+        message.textContent=error.message;
+        await closeDecision();
+        await Portal.showActionResult('Decision could not be saved', error.message);
+        confirm.disabled=false;
+      }
     }
     try{
       const uuid=String(parent.SAP_UUID||'');if(!/^[\da-f-]{36}$/i.test(uuid))throw new Error('This onboarding does not have a valid SAP UUID.');

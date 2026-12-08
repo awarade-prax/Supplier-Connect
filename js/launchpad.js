@@ -163,17 +163,15 @@
       window.RfqInbox.renderList(content, () => setActive('rfq'), recordId);
       return;
     }
-    if (current === 'rfq' && detail.title === 'Submit Quotation' && emailMode) {
-      window.RfqQuotation.render(content, recordId ? {RequestForQuotation:recordId} : {}, () => setActive('rfq'));
+    if (current === 'rfq' && detail.title === 'Submit Quotation') {
+      const company = !emailMode;
+      const showList = () => window.RfqQuotation.renderList(content, () => setActive('rfq'), { company });
+      if (recordId) window.RfqQuotation.render(content, { RequestForQuotation: recordId }, showList, '', company);
+      else showList();
       return;
     }
-    if (current === 'rfq' && detail.title === 'Submit Quotation' && !emailMode) {
-      if (recordId) window.RfqQuotation.render(content, {RequestForQuotation:recordId}, () => window.RfqQuotation.renderCompanyList(content, () => setActive('rfq')), '', true);
-      else window.RfqQuotation.renderCompanyList(content, () => setActive('rfq'));
-      return;
-    }
-    if (current === 'rfq' && detail.title === 'Revise Quotation' && emailMode) {
-      window.QuotationTracking.render(content, () => setActive('rfq'), recordId, true);
+    if (current === 'rfq' && detail.title === 'Revise Quotation') {
+      window.QuotationTracking.render(content, () => setActive('rfq'), recordId, true, !emailMode);
       return;
     }
     if (current === 'rfq' && detail.title === 'Quotation Tracking') {
