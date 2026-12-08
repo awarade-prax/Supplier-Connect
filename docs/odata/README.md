@@ -50,6 +50,12 @@ The service root defaults to the same host as `SAP_ODATA_SERVICE_ROOT`. Set `SAP
 - The RFQ Inbox shows the most recent send recorded on a supplier item for each RFQ. RFQs without a sent item show `No` with a blank date and time.
 - The service root defaults to the same SAP host as `SAP_ODATA_SERVICE_ROOT`. Configure `SAP_RFQ_ODATA_SERVICE_ROOT` in `.env` or the Cloud Foundry app environment when it differs.
 
+## Supplier quotation comparison service
+
+- Metadata file: `YY1_SUPPQTNCOMPARE_CDS.metadata.xml` (copied from the supplied `YY1_SUPPQTNCOMPARE_CDS.xml`).
+- Service root: `/sap/opu/odata/sap/YY1_SUPPQTNCOMPARE_CDS`; entity set `YY1_SuppQtnCompare` is read-only.
+- Company View RFQ suggestions display `RFQNumber`, `RFQDescription`, `PurchasingDocumentCategory`, `CompanyCode`, `PurchasingOrganization`, and `CreatedByUser`. Search matches a substring in any of these values, including partial RFQ numbers.
+
 ## Standard supplier quotation service
 
 - Metadata file: `API_QTN_PROCESS_SRV.metadata.xml` (copied from the supplied `API_QTN_PROCESS_SRV.xml`). Service root environment variable: `SAP_QTN_PROCESS_SERVICE_ROOT`; it defaults to `/sap/opu/odata/sap/API_QTN_PROCESS_SRV` on the configured SAP tenant.

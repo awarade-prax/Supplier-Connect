@@ -157,37 +157,57 @@ async function getQuotationComparisonSuggestions(req, res, url) {
   let supplierContext = Boolean(req.headers['x-supplier-access-token']) || url.searchParams.has('token');
   try { supplierContext ||= new URL(req.headers.referer).searchParams.has('token'); } catch { /* No referring page. */ }
   if (supplierContext) return send(res, 403, JSON.stringify({ error: 'Quotation Comparison is available in Company View.' }));
-  const prefix = (url.searchParams.get('prefix') || '').trim();
-  if (!prefix) return send(res, 200, JSON.stringify({ results: [] }));
-  if (!/^\d{1,10}$/.test(prefix)) return send(res, 400, JSON.stringify({ error: 'Enter an RFQ number of up to 10 digits.' }));
+  const search = (url.searchParams.get('search') || '').trim();
+  if (!search) return send(res, 200, JSON.stringify({ results: [] }));
+  if (search.length > 40) return send(res, 400, JSON.stringify({ error: 'Search text must be 40 characters or fewer.' }));
   if (!SAP_USERNAME || !SAP_PASSWORD) return send(res, 503, JSON.stringify({ error: 'SAP credentials are missing.' }));
 
-  const results = new Set();
-  let last = '';
+  const results = new Map();
   try {
-    // Several quotation items can carry the same RFQ number. Advance by RFQ number
-    // so a large quotation cannot crowd out all the other suggestions.
-    const limit = 8;
-    for (let page = 0; page < limit && results.size < limit; page++) {
-      const filter = `startswith(RFQNumber,'${prefix}')${last ? ` and RFQNumber gt '${last}'` : ''}`;
-      const params = new URLSearchParams({ $filter: filter, $select: 'RFQNumber', $orderby: 'RFQNumber asc', $top: '50' });
-      const response = await fetch(`${QUOTATION_COMPARISON_SERVICE_ROOT}/YY1_SuppQtnCompare?${params}`, { headers: sapAuthHeaders() });
-      const data = await sapJson(response, 'Read quotation comparison RFQs');
-      const rows = data?.results || [];
-      const numbers = rows.map(row => row.RFQNumber).filter(number => typeof number === 'string' &&
-        /^\d{1,10}$/.test(number) && number.startsWith(prefix) && number > last);
-      if (!numbers.length) break;
-      for (const number of numbers) {
-        results.add(number);
-        if (results.size === limit) break;
-      }
-      if (rows.length < 50 && !data.__next) break;
-      last = numbers.at(-1);
+    const fields = ['RFQNumber', 'RFQDescription', 'PurchasingDocumentCategory', 'CompanyCode', 'PurchasingOrganization', 'CreatedByUser'];
+    const params = new URLSearchParams({ $select: fields.join(','), $orderby: 'RFQNumber asc', $top: '500' });
+    const response = await fetch(`${QUOTATION_COMPARISON_SERVICE_ROOT}/YY1_SuppQtnCompare?${params}`, { headers: sapAuthHeaders() });
+    const data = await sapJson(response, 'Read quotation comparison RFQs');
+    const needle = search.toLocaleLowerCase();
+    for (const row of data?.results || []) {
+      if (!row.RFQNumber) continue;
+      if (fields.some(field => String(row[field] ?? '').toLocaleLowerCase().includes(needle))) results.set(row.RFQNumber, Object.fromEntries(fields.map(field => [field, row[field] ?? ''])));
+      if (results.size >= 20) break;
     }
-    return send(res, 200, JSON.stringify({ results: [...results] }));
+    return send(res, 200, JSON.stringify({ results: [...results.values()] }));
   } catch (error) {
     console.error('Quotation comparison suggestion lookup failed:', error.message);
     return send(res, 502, JSON.stringify({ error: 'Could not load RFQ suggestions from SAP.' }));
+  }
+}
+
+async function getQuotationComparison(req, res, url) {
+  if (req.method !== 'GET') return send(res, 405, JSON.stringify({ error: 'GET is required.' }));
+  let supplierContext = Boolean(req.headers['x-supplier-access-token']) || url.searchParams.has('token');
+  try { supplierContext ||= new URL(req.headers.referer).searchParams.has('token'); } catch { /* No referring page. */ }
+  if (supplierContext) return send(res, 403, JSON.stringify({ error: 'Quotation Comparison is available in Company View.' }));
+  const rfqNumber = (url.searchParams.get('rfqNumber') || '').trim();
+  if (!/^\d{1,10}$/.test(rfqNumber)) return send(res, 400, JSON.stringify({ error: 'Enter a valid RFQ number.' }));
+  if (!SAP_USERNAME || !SAP_PASSWORD) return send(res, 503, JSON.stringify({ error: 'SAP credentials are missing.' }));
+  try {
+    const fields = ['RFQNumber','Supplier','SupplierQuotation','SupplierQuotationItem','Material','MaterialDescription','QuotationQuantity','QuotationQuantityUnit','QuotedRate','QuotedAmount','QuotedPFCharges','QuotInstallationSoftwareCharge','QuotedFreight','QuotedInsurance','NegotiatedRate','NegotiatedAmount','NegotiatedPFCharges','NegoInstallationSoftwareCharge','NegotiatedFreight','NegotiatedInsurance','RFQDescription','PurchasingDocumentCategory','CompanyCode','PurchasingOrganization','CreatedByUser'];
+    const filter = `RFQNumber eq '${rfqNumber}'`;
+    const params = new URLSearchParams({ $filter: filter, $select: fields.join(','), $orderby: 'Supplier,SupplierQuotation,SupplierQuotationItem', $top: '1000' });
+    const endpoint = `${QUOTATION_COMPARISON_SERVICE_ROOT}/YY1_SuppQtnCompare`;
+    const rows = [];
+    const visited = new Set();
+    let next = `?${params}`;
+    while (next) {
+      if (visited.has(next)) throw new Error('SAP repeated a quotation comparison page.');
+      visited.add(next);
+      const data = await sapJson(await fetch(endpoint + next, { headers: sapAuthHeaders() }), 'Read quotation comparison');
+      rows.push(...(data?.results || []));
+      next = data?.__next ? new URL(data.__next, endpoint + next).search : '';
+    }
+    return send(res, 200, JSON.stringify({ results: rows }));
+  } catch (error) {
+    console.error('Quotation comparison lookup failed:', error.message);
+    return send(res, 502, JSON.stringify({ error: 'Could not load quotation comparison data from SAP.' }));
   }
 }
 
@@ -1482,6 +1502,9 @@ const server = http.createServer(async (req, res) => {
   }
   if (url.pathname === '/api/company/rfq/quotation-comparison/suggestions') {
     return getQuotationComparisonSuggestions(req, res, url);
+  }
+  if (url.pathname === '/api/company/rfq/quotation-comparison') {
+    return getQuotationComparison(req, res, url);
   }
   if (url.pathname === '/api/rfq/quotation' || url.pathname === '/api/rfq/quotation/from-rfq') {
     const cors = corsHeaders(req);
