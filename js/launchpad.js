@@ -112,6 +112,16 @@
   }
 
   function showFeature(detail, updateRoute = true, recordId = '') {
+    if (current === 'rfq' && detail.title === 'Quotation Comparison') {
+      if (emailMode) {
+        writeRoute('rfq', '', true);
+        renderModule(modules.find(module => module.id === 'rfq'));
+        return;
+      }
+      if (updateRoute) writeRoute('rfq', detail.title);
+      window.QuotationComparison.render(content, () => setActive('rfq'));
+      return;
+    }
     if (current === 'po' && detail.title === 'PO Inbox') {
       if (updateRoute) writeRoute('po', detail.title, false, recordId);
       window.PoInbox.render(content, () => setActive('po'), recordId);

@@ -73,3 +73,10 @@ body[data-module='rfq'] .tile-icon{background:rgba(18,60,97,.08);color:#123c61}
 
 
 .rfq-quote-form[hidden], .rfq-quote-actions[hidden] { display: none; }
+.rfq-comparison-form{display:flex;align-items:flex-start;gap:12px}
+.rfq-comparison-form>.button-primary{margin-top:29px}
+.rfq-comparison-field{position:relative;width:min(100%,360px)}
+.rfq-comparison-field .rfq-message:empty{display:none}
+.rfq-comparison-options{position:absolute;z-index:5;top:100%;left:0;right:0;max-height:240px;overflow:auto;margin:4px 0 0;padding:4px;list-style:none;background:#fff;border:1px solid #cbd8e5;border-radius:8px;box-shadow:0 8px 24px #102f4b26}
+.rfq-comparison-options [role=option]{padding:8px 12px;cursor:pointer;border-radius:4px;font-variant-numeric:tabular-nums}
+.rfq-comparison-options [role=option]:hover,.rfq-comparison-options [aria-selected=true]{background:#e8f2fc;color:#123c61}

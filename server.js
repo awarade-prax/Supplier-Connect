@@ -15,6 +15,7 @@ const SERVICE_ROOT = (process.env.SAP_ODATA_SERVICE_ROOT || 'https://my426023-ap
 const BP_SERVICE_ROOT = (process.env.SAP_BP_ODATA_SERVICE_ROOT || `${new URL(SERVICE_ROOT).origin}/sap/opu/odata/sap/API_BUSINESS_PARTNER`).replace(/\/$/, '');
 const RFQ_SERVICE_ROOT = (process.env.SAP_RFQ_ODATA_SERVICE_ROOT || `${new URL(SERVICE_ROOT).origin}/sap/opu/odata/sap/Z_RFQ_SUPP_PORTAL_SB`).replace(/\/$/, '');
 const QUOTATION_CBO_SERVICE_ROOT = (process.env.SAP_QUOTATION_CBO_SERVICE_ROOT || `${new URL(SERVICE_ROOT).origin}/sap/opu/odata/sap/YY1_QUOTATIONPORTAL_CDS`).replace(/\/$/, '');
+const QUOTATION_COMPARISON_SERVICE_ROOT = (process.env.SAP_QUOTATION_COMPARISON_SERVICE_ROOT || `${new URL(SERVICE_ROOT).origin}/sap/opu/odata/sap/YY1_SUPPQTNCOMPARE_CDS`).replace(/\/$/, '');
 const RFQ_PORTAL_SERVICE_ROOT = (process.env.SAP_RFQ_PORTAL_ODATA_SERVICE_ROOT || `${new URL(SERVICE_ROOT).origin}/sap/opu/odata/sap/YY1_RFQ_PORTAL_CDS`).replace(/\/$/, '');
 const QTN_PROCESS_SERVICE_ROOT = (process.env.SAP_QTN_PROCESS_SERVICE_ROOT || `${new URL(SERVICE_ROOT).origin}/sap/opu/odata/sap/API_QTN_PROCESS_SRV`).replace(/\/$/, '');
 const RFQ_INVITATION_TOKEN = /^rfq_[a-f0-9]{64}$/;
@@ -149,6 +150,45 @@ async function readSapCollection(serviceRoot, entitySet, query) {
   const response = await fetch(`${serviceRoot}/${entitySet}${query}`, { headers: sapAuthHeaders(), redirect: 'follow' });
   const data = await sapJson(response, `SAP read ${entitySet}`);
   return Array.isArray(data?.results) ? data.results : Array.isArray(data) ? data : data ? [data] : [];
+}
+
+async function getQuotationComparisonSuggestions(req, res, url) {
+  if (req.method !== 'GET') return send(res, 405, JSON.stringify({ error: 'GET is required.' }));
+  let supplierContext = Boolean(req.headers['x-supplier-access-token']) || url.searchParams.has('token');
+  try { supplierContext ||= new URL(req.headers.referer).searchParams.has('token'); } catch { /* No referring page. */ }
+  if (supplierContext) return send(res, 403, JSON.stringify({ error: 'Quotation Comparison is available in Company View.' }));
+  const prefix = (url.searchParams.get('prefix') || '').trim();
+  if (!prefix) return send(res, 200, JSON.stringify({ results: [] }));
+  if (!/^\d{1,10}$/.test(prefix)) return send(res, 400, JSON.stringify({ error: 'Enter an RFQ number of up to 10 digits.' }));
+  if (!SAP_USERNAME || !SAP_PASSWORD) return send(res, 503, JSON.stringify({ error: 'SAP credentials are missing.' }));
+
+  const results = new Set();
+  let last = '';
+  try {
+    // Several quotation items can carry the same RFQ number. Advance by RFQ number
+    // so a large quotation cannot crowd out all the other suggestions.
+    const limit = 8;
+    for (let page = 0; page < limit && results.size < limit; page++) {
+      const filter = `startswith(RFQNumber,'${prefix}')${last ? ` and RFQNumber gt '${last}'` : ''}`;
+      const params = new URLSearchParams({ $filter: filter, $select: 'RFQNumber', $orderby: 'RFQNumber asc', $top: '50' });
+      const response = await fetch(`${QUOTATION_COMPARISON_SERVICE_ROOT}/YY1_SuppQtnCompare?${params}`, { headers: sapAuthHeaders() });
+      const data = await sapJson(response, 'Read quotation comparison RFQs');
+      const rows = data?.results || [];
+      const numbers = rows.map(row => row.RFQNumber).filter(number => typeof number === 'string' &&
+        /^\d{1,10}$/.test(number) && number.startsWith(prefix) && number > last);
+      if (!numbers.length) break;
+      for (const number of numbers) {
+        results.add(number);
+        if (results.size === limit) break;
+      }
+      if (rows.length < 50 && !data.__next) break;
+      last = numbers.at(-1);
+    }
+    return send(res, 200, JSON.stringify({ results: [...results] }));
+  } catch (error) {
+    console.error('Quotation comparison suggestion lookup failed:', error.message);
+    return send(res, 502, JSON.stringify({ error: 'Could not load RFQ suggestions from SAP.' }));
+  }
 }
 
 async function readQuotationCollection(entity, params) {
@@ -1439,6 +1479,9 @@ const server = http.createServer(async (req, res) => {
     const cors = corsHeaders(req);
     if (req.method !== 'GET') return send(res, 405, JSON.stringify({ error: 'GET is required.' }), undefined, cors);
     return readSupplierOnboardingStatus(req, res, cors, url.pathname.endsWith('/sap-creation-status'));
+  }
+  if (url.pathname === '/api/company/rfq/quotation-comparison/suggestions') {
+    return getQuotationComparisonSuggestions(req, res, url);
   }
   if (url.pathname === '/api/rfq/quotation' || url.pathname === '/api/rfq/quotation/from-rfq') {
     const cors = corsHeaders(req);
