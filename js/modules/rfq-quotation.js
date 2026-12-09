@@ -3,9 +3,20 @@
   const rows=value=>{const data=value?.d||value;return Array.isArray(data?.results)?data.results:Array.isArray(data)?data:(data?[data]:[])};
   const quote=value=>String(value||'').replace(/'/g,"''");
   const date=value=>{const match=String(value||'').match(/^\/Date\((\d+)/);const parsed=match?new Date(Number(match[1])):new Date(value);return Number.isNaN(parsed.getTime())?'':parsed.toISOString().slice(0,10)};
-  function renderList(content, back = () => {}, { company = false, page = 1 } = {}) {
+  const charges = {
+    PFCharges: 'P&F Charges',
+    InstallationSoftwareCharges: 'Installation Software Charges',
+    Freight: 'Freight',
+    Insurance: 'Insurance'
+  };
+  function chargeFields(header = {}) {
+    return Object.entries(charges).map(([name, label]) =>
+      `<label>${esc(label)}<input class="form-control" type="number" min="0" max="999999999999.999" step="0.001" name="${name}" value="${esc(header[name] ?? '')}"></label>`
+    ).join('');
+  }
+  function renderList(content, back = () => {}, { company = false, page = 1, filters = {} } = {}) {
     const pageSize = 50;
-    const query = `?$top=${pageSize}&$skip=${(page - 1) * pageSize}&$inlinecount=allpages&$orderby=CreationDate desc,RequestForQuotation asc`;
+    const { filterForm, filterActions, filtersFromForm } = window.RfqInbox;
     const entity = company ? 'Open_RFQ' : 'Bidderwise_Open_RFQ';
     Portal.setRoute('rfq', 'Submit Quotation');
     Portal.$('#page-title').textContent = 'Submit Quotation';
@@ -15,7 +26,8 @@
       <button type="button" class="button-secondary" data-q-list-back>Return to RFQs &amp; Quotes</button>
       <button type="button" class="button-secondary" data-q-refresh>Refresh</button>
     </div><section class="card rfq-card rfq-list-card">
-      <div class="rfq-list-heading"><h2>Open Requests for Quotation</h2></div>
+      <div class="rfq-list-heading"><h2>Open Requests for Quotation</h2>${filterActions('open-rfq-filters')}</div>
+      ${filterForm('open-rfq-filters')}
       <p class="rfq-message" data-q-list-message role="status" aria-live="polite"></p>
       <div class="rfq-table-wrap"><table class="table rfq-table rfq-list-table">
         <thead><tr><th>RFQ</th><th>Type</th><th>Description</th><th>Purchasing Organization</th><th>Purchasing Group</th><th>Company Code</th><th>Currency</th><th>Target Value</th><th>Quotation Deadline</th><th>Created By</th><th>Created On</th><th></th></tr></thead>
@@ -32,7 +44,24 @@
     const refresh = content.querySelector('[data-q-refresh]');
     const next = content.querySelector('[data-q-next]');
     const countLabel = content.querySelector('[data-q-count]');
-    const showPage = page => renderList(content, back, { company, page });
+    const form = content.querySelector('[data-rfq-filters]');
+    for (const [name, value] of Object.entries(filters)) form.elements.namedItem(name).value = value;
+    const params = new URLSearchParams({
+      $top: String(pageSize), $skip: String((page - 1) * pageSize), $inlinecount: 'allpages',
+      $orderby: 'CreationDate desc,RequestForQuotation asc'
+    });
+    const conditions = filtersFromForm(form);
+    if (conditions.length) params.set('$filter', conditions.join(' and '));
+    const query = `?${params}`;
+    const showPage = (page, values = filters) => renderList(content, back, { company, page, filters: values });
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      showPage(1, Object.fromEntries(new FormData(form)));
+    });
+    form.addEventListener('reset', event => {
+      event.preventDefault();
+      showPage(1, {});
+    });
     const open = number => render(content, { RequestForQuotation: number }, () => showPage(page), '', company);
     content.querySelector('[data-q-list-back]').addEventListener('click', back);
     content.querySelector('[data-q-prev]').addEventListener('click', () => showPage(page - 1));
@@ -79,13 +108,13 @@
   async function render(content,initial={},back=()=>{},revisionNumber='',company=false){
     const initialNo=String(initial.RequestForQuotation||'');
     const title = revisionNumber ? 'Revise Quotation' : 'Submit Quotation';
-    Portal.setRoute('rfq', title, revisionNumber || initialNo);
+    Portal.setRoute('rfq', title, revisionNumber ? `draft/${revisionNumber}` : initialNo);
     Portal.$('#page-title').textContent = title;
     Portal.$('#page-subtitle').textContent = revisionNumber ? `Supplier quotation ${revisionNumber}` : 'Prepare your supplier quotation';
     Portal.$('#view-label').textContent = company ? 'COMPANY RFQ DETAILS' : 'SUPPLIER RFQ DETAILS';
-    content.innerHTML=`<div class="rfq-toolbar"><button type="button" class="button-secondary" data-q-back>‹ &nbsp;Return</button></div><p class="rfq-message" data-q-message role="status" aria-live="polite"></p><form class="card rfq-card rfq-quote-form" data-q-form data-warn-unsaved hidden><div class="rfq-quote-grid">${!revisionNumber?'<label>RFQ Number<input class="form-control" name="RFQNumberDisplay" readonly></label>':'<label>RFQ Number<select class="form-control" name="RFQNumber" required><option value="">Select RFQ</option></select></label>'}<label>RFQ Status<input class="form-control" name="RFQStatus" readonly></label><label>Supplier<input class="form-control" name="SupplierName" readonly></label><label>RFQ Due Date<input class="form-control" name="RFQdueDate" type="date" readonly></label><label>Quotation Submission Date<input class="form-control" name="QuotationSubmissionDate" type="date" required></label><label>Currency<input class="form-control" name="Currency" maxlength="5" readonly></label><label>Payment Terms<input class="form-control" name="PaymentTerms" maxlength="4"></label><label>Supply From Location<input class="form-control" name="SupplyLocation" maxlength="28"></label><label>Quotation Valid Till<input class="form-control" name="QuotationValidTill" type="date"></label><label>Freight / Incoterms<input class="form-control" name="FreightIncoterms" maxlength="3"></label><label class="wide">Header Remarks<textarea class="form-control" name="HeaderRemarks" maxlength="500" rows="2"></textarea></label></div><h2>Quotation Items</h2><div class="rfq-table-wrap"><table class="table rfq-table rfq-quote-items"><thead><tr><th>Item</th><th>Description</th><th>Requested Qty</th><th>Quoted Qty</th><th>Price</th><th>Expected Delivery</th><th>Special Conditions</th></tr></thead><tbody data-q-items><tr><td colspan="7" class="rfq-empty">Select an RFQ.</td></tr></tbody></table></div><p class="rfq-message" data-q-status role="status" aria-live="polite"></p><div class="rfq-quote-actions"><button type="button" class="button-secondary" data-q-draft>Save Draft</button><button type="submit" class="button-primary">Submit Quotation</button></div></form>`;
+    content.innerHTML=`<div class="rfq-toolbar"><button type="button" class="button-secondary" data-q-back>‹ &nbsp;Return</button></div><p class="rfq-message" data-q-message role="status" aria-live="polite"></p><form class="card rfq-card rfq-quote-form" data-q-form data-warn-unsaved hidden><div class="rfq-quote-grid"><label>RFQ Number<input class="form-control" name="RFQNumber" value="${esc(initialNo)}" readonly></label><label>RFQ Status<input class="form-control" name="RFQStatus" readonly></label><label>Supplier${company && !revisionNumber ? '<select class="form-control" name="Supplier" required disabled><option value="">Loading suppliers?</option></select>' : '<input class="form-control" name="SupplierName" readonly>'}</label><label>RFQ Due Date<input class="form-control" name="RFQdueDate" type="date" readonly></label><label>Quotation Submission Date<input class="form-control" name="QuotationSubmissionDate" type="date" required></label><label>Currency<input class="form-control" name="Currency" maxlength="5" readonly></label><label>Payment Terms<input class="form-control" name="PaymentTerms" maxlength="4"></label><label>Supply From Location<input class="form-control" name="SupplyLocation" maxlength="28"></label><label>Quotation Valid Till<input class="form-control" name="QuotationValidTill" type="date"></label><label>Freight / Incoterms<input class="form-control" name="FreightIncoterms" maxlength="3"></label>${chargeFields()}<label class="wide">Header Remarks<textarea class="form-control" name="HeaderRemarks" maxlength="500" rows="2"></textarea></label></div><h2>Quotation Items</h2><div class="rfq-table-wrap"><table class="table rfq-table rfq-quote-items"><thead><tr><th>Item</th><th>Description</th><th>Requested Qty</th><th>Quoted Qty</th><th>Price</th><th>Expected Delivery</th><th>Special Conditions</th></tr></thead><tbody data-q-items><tr><td colspan="7" class="rfq-empty">Select an RFQ.</td></tr></tbody></table></div><p class="rfq-message" data-q-status role="status" aria-live="polite"></p><div class="rfq-quote-actions"><button type="button" class="button-secondary" data-q-draft>Save Draft</button><button type="submit" class="button-primary">Submit Quotation</button></div></form>`;
     const form = content.querySelector('[data-q-form]');
-    const select = form.elements.RFQNumber || null;
+    const supplierSelect = form.elements.namedItem('Supplier');
     const message = content.querySelector('[data-q-message]');
     const status = content.querySelector('[data-q-status]');
     const fields = [...form.querySelectorAll('.rfq-quote-grid input, .rfq-quote-grid textarea')];
@@ -95,7 +124,6 @@
     let itemSource = [];
     let editable = false;
     let saving = false;
-    let loadId = 0;
 
     content.querySelector('[data-q-back]').addEventListener('click', back);
 
@@ -104,11 +132,7 @@
       for (const field of fields) field.disabled = !value;
       for (const field of form.querySelectorAll('[data-q-row] input')) field.disabled = !value;
       actions.hidden = !value;
-      if (revisionNumber) {
-        form.elements.HeaderRemarks.readOnly = true;
-        for (const field of form.querySelectorAll('[name=qty], [name=delivery], [name=conditions]')) field.readOnly = true;
-      }
-      for (const button of actions.querySelectorAll('button')) button.disabled = !value || saving;
+      for (const button of actions.querySelectorAll('button')) button.disabled = !value || saving || Boolean(supplierSelect?.disabled);
     }
 
     function renderItems(items, savedItems = []) {
@@ -116,7 +140,7 @@
       const itemKey = value => String(value || '').replace(/^0+/, '');
       form.querySelector('[data-q-items]').innerHTML = items.length ? items.map((item, i) => {
         const saved = savedItems.find(row => itemKey(row.RequestForQuotationItem || row.SupplierQuotationItem) === itemKey(item.RequestForQuotationItem));
-        return `<tr data-q-row="${i}"><td>${esc(item.RequestForQuotationItem || '')}</td><td>${esc(item.ShortText || item.Material || '')}</td><td>${esc(item.RequestedQuantity || '')}</td><td><input class="form-control" type="number" min="0" step="0.001" name="qty" value="${esc(saved?.ScheduleLineOrderQuantity ?? item.RequestedQuantity ?? '')}" aria-label="Quoted quantity"></td><td><input class="form-control" type="number" min="0" step="0.01" name="price" value="${esc(String(saved?.NetPriceAmount ?? '').replace(/(\.\d{2})0+$/, '$1'))}" aria-label="Price"></td><td><input class="form-control" type="date" name="delivery" value="${esc(date(saved?.ScheduleLineDeliveryDate || item.DeliveryDate))}" aria-label="Expected delivery"></td><td><input class="form-control" maxlength="500" name="conditions" aria-label="Special conditions"></td></tr>`;
+        return `<tr data-q-row="${i}"><td>${esc(item.RequestForQuotationItem || '')}</td><td>${esc(item.ShortText || item.Material || '')}</td><td>${esc(item.RequestedQuantity || '')}</td><td><input class="form-control" type="number" min="0" step="0.001" name="qty" value="${esc(saved?.ScheduleLineOrderQuantity ?? item.RequestedQuantity ?? '')}" aria-label="Quoted quantity"></td><td><input class="form-control" type="number" min="0" step="0.01" name="price" value="${esc(String(saved?.NetPriceAmount ?? '').replace(/(\.\d{2})0+$/, '$1'))}" aria-label="Price"></td><td><input class="form-control" type="date" name="delivery" value="${esc(date(saved && Object.hasOwn(saved, 'CboDeliveryDate') ? saved.CboDeliveryDate : saved?.ScheduleLineDeliveryDate || item.DeliveryDate))}" aria-label="Expected delivery"></td><td><input class="form-control" maxlength="500" name="conditions" value="${esc(saved?.ItemRemarks || '')}" aria-label="Special conditions"></td></tr>`;
       }).join('') : '<tr><td colspan="7" class="rfq-empty">No quotation items found.</td></tr>';
     }
 
@@ -126,6 +150,8 @@
       form.elements.QuotationSubmissionDate.value = date(header.QuotationSubmissionDate);
       form.elements.QuotationSubmissionDate.readOnly = true;
       form.elements.Currency.value = header.DocumentCurrency || '';
+      for (const name of Object.keys(charges)) form.elements.namedItem(name).value = header[name] ?? '';
+      form.elements.HeaderRemarks.value = header.HeaderRemarks || '';
       form.elements.PaymentTerms.value = header.PaymentTerms || '';
       form.elements.SupplyLocation.value = header.IncotermsTransferLocation || '';
       form.elements.QuotationValidTill.value = date(header.BindingPeriodValidityEndDate);
@@ -138,11 +164,6 @@
     }
 
     async function load(number) {
-      const id = ++loadId;
-      const selectedSupplier = company ? form.elements.Supplier.value : '';
-      form.reset();
-      form.elements.RFQNumberDisplay.value = number;
-      if (company) form.elements.Supplier.value = selectedSupplier;
       form.elements.QuotationSubmissionDate.readOnly = false;
       form.elements.QuotationSubmissionDate.removeAttribute('max');
       renderItems([]);
@@ -151,14 +172,13 @@
       message.textContent = number ? 'Loading RFQ details…' : 'Select an RFQ to prepare your quotation.';
       if (!number) return;
       try {
-        if (company && !selectedSupplier) { message.textContent = 'Select a supplier for this RFQ.'; return; }
         const filter = encodeURIComponent(`RequestForQuotation eq '${quote(number)}'`);
         const [headers, items, supplier] = await Promise.all([
           Portal.rfqOdata('RFQ_Header', { query: `?$filter=${filter}&$top=1` }),
           Portal.rfqOdata('RFQ_Item', { query: `?$filter=${filter}&$top=500` }),
           company ? Promise.resolve(null) : Portal.rfqOdata('Bidderwise_Open_RFQ', { query: `?$filter=${filter}&$select=RequestForQuotation,Supplier,SupplierName&$top=1` })
         ]);
-        if (id !== loadId || !form.isConnected) return;
+        if (!form.isConnected) return;
         const header = rows(headers)[0];
         if (!header) throw new Error('The RFQ could not be found.');
         if (!company) {
@@ -181,24 +201,22 @@
         setEditable(true);
         message.textContent = '';
       } catch (error) {
-        if (id === loadId && form.isConnected) message.textContent = `Could not load quotation: ${error.message}`;
+        if (form.isConnected) message.textContent = `Could not load quotation: ${error.message}`;
       }
     }
 
     function reviseLink(number) {
       const link = document.createElement('a');
-      link.href = `#/rfq/revise-quotation/${encodeURIComponent(number)}`;
+      link.href = `#/rfq/revise-quotation/${encodeURIComponent(`draft/${number}`)}`;
       link.textContent = 'Revise Quotation';
       return link;
     }
 
     async function save(code, event) {
       event?.preventDefault();
-      if (!editable || saving || !form.reportValidity()) return;
+      if (!editable || saving || supplierSelect?.disabled || !form.reportValidity()) return;
       const payload = Object.fromEntries(new FormData(form));
       delete payload.SupplierName;
-      payload.RFQNumber = revisionNumber ? select.value : initialNo;
-      delete payload.RFQNumberDisplay;
       payload.Status = code;
       if (revisionNumber) payload.SupplierQuotation = revisionNumber;
       payload.Items = [...form.querySelectorAll('[data-q-row]')].map((row, i) => ({
@@ -209,14 +227,13 @@
         SpecialConditions: row.querySelector('[name=conditions]').value
       }));
       saving = true;
-      if (select) select.disabled = true;
-      if (company && form.elements.Supplier) form.elements.Supplier.disabled = true;
+      if (supplierSelect) supplierSelect.disabled = true;
       setEditable(true);
       status.textContent = 'Saving quotation in SAP…';
       const endpoint = company ? '/api/company/rfq/quotation' : revisionNumber ? '/api/rfq/quotation' : '/api/rfq/quotation/from-rfq';
       try {
         const response = await fetch(endpoint, {
-          method: 'POST',
+          method: revisionNumber ? 'PATCH' : 'POST',
           headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...(company ? {} : { 'X-Supplier-Access-Token': token }) },
           body: JSON.stringify(payload)
         });
@@ -237,8 +254,7 @@
         await Portal.showActionResult('Quotation save failed', error.message);
       } finally {
         saving = false;
-        if (select) select.disabled = Boolean(revisionNumber);
-        if (company && form.elements.Supplier) form.elements.Supplier.disabled = false;
+        if (supplierSelect) supplierSelect.disabled = false;
         setEditable(editable);
       }
     }
@@ -248,38 +264,37 @@
     setEditable(false);
     try {
       if (revisionNumber) {
-        const saved = await tracking.fetchData(revisionNumber, { mode: 'revise' });
+        const saved = await tracking.fetchData(revisionNumber, { mode: 'draft' });
         if (!form.isConnected) return;
-        select.add(new Option(saved.header.RequestForQuotation, saved.header.RequestForQuotation));
-        select.value = saved.header.RequestForQuotation;
-        if (select) select.disabled = true;
+        form.elements.RFQNumber.value = saved.header.RequestForQuotation;
         showSaved(saved);
         setEditable(true);
         message.textContent = 'In Preparation';
         return;
       }
       form.hidden = false;
-      if (!company) {
-        await load(initialNo);
-        return;
-      }
-      form.elements.RFQNumberDisplay.value = initialNo;
-      const supplierLabel = form.elements.SupplierName.closest('label');
-      supplierLabel.innerHTML = 'Supplier<select class="form-control" name="Supplier" required disabled><option value="">Loading suppliers…</option></select>';
-      const supplierSelect = form.elements.Supplier;
-      supplierSelect.addEventListener('change', () => load(initialNo));
+      const details = load(initialNo);
+      if (!supplierSelect) return await details;
+
       const filter = encodeURIComponent(`RequestForQuotation eq '${quote(initialNo)}'`);
-      const bidderRows = rows(await Portal.rfqOdata('Bidders_Pending_with_Quotation', {
-        query: `?$filter=${filter}&$select=RequestForQuotation,Supplier,SupplierName&$top=500`
-      }));
-      if (!form.isConnected) return;
-      supplierSelect.replaceChildren(new Option('Select supplier', ''));
-      for (const bidder of bidderRows) supplierSelect.add(new Option(`${bidder.SupplierName || bidder.Supplier} (${bidder.Supplier})`, bidder.Supplier));
-      supplierSelect.disabled = false;
-      message.textContent = bidderRows.length ? 'Select a supplier for this RFQ.' : 'No suppliers are available for this RFQ.';
+      try {
+        const bidderRows = rows(await Portal.rfqOdata('Bidders_Pending_with_Quotation', {
+          query: `?$filter=${filter}&$select=RequestForQuotation,Supplier,SupplierName&$top=500`
+        }));
+        if (!form.isConnected) return;
+        const bidders = new Map(bidderRows.filter(row => row.Supplier).map(row => [row.Supplier, row]));
+        supplierSelect.replaceChildren(new Option(bidders.size ? 'Select supplier' : 'No suppliers available', ''));
+        for (const bidder of bidders.values()) supplierSelect.add(new Option(`${bidder.SupplierName || bidder.Supplier} (${bidder.Supplier})`, bidder.Supplier));
+        supplierSelect.disabled = !bidders.size;
+        setEditable(editable);
+      } catch (error) {
+        supplierSelect.options[0].text = 'Could not load suppliers';
+        status.textContent = error.message;
+      }
+      await details;
     } catch (error) {
       message.textContent = `Could not load quotation: ${error.message}`;
     }
   }
-  window.RfqQuotation = { render, renderList };
+  window.RfqQuotation = { render, renderList, chargeFields };
 })();

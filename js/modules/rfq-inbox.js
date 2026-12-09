@@ -7,6 +7,69 @@
   const rfqStatuses = ['In Preparation', 'Published', 'Cancelled', 'Completed', 'In Approval', 'Rejected'];
   let remembered = { filterValues: null, query: '', next: '', previous: [], selected: new Map() };
 
+  const specificationDrafts = new Map();
+  const savedSpecifications = new Map();
+
+  async function readEmailDetails(rfqNumbers) {
+    const response = await fetch('/api/rfq/email-details', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ rfqNumbers })
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || `Could not load RFQ email details (${response.status}).`);
+    for (const number of rfqNumbers) {
+      if (!Object.hasOwn(result.statuses || {}, number)) throw new Error(`Email status is missing for RFQ ${number}.`);
+      savedSpecifications.set(number, result.specifications?.[number] || '');
+    }
+    return result.statuses;
+  }
+
+  function specificationField(number) {
+    const value = specificationDrafts.get(number) ?? savedSpecifications.get(number) ?? '';
+    return `<button type="button" class="rfq-specification-field" data-rfq-specification="${esc(number)}"
+      aria-label="Edit additional specification for RFQ ${esc(number)}" aria-haspopup="dialog" title="${esc(value || 'Add specification')}">${esc(value || 'Add specification')}</button>`;
+  }
+
+  function bindSpecificationFields(container) {
+    container.querySelectorAll('[data-rfq-specification]').forEach(button => button.addEventListener('click', () => {
+      const number = button.dataset.rfqSpecification;
+      const root = Portal.$('#dialog-root');
+      root.innerHTML = `<div class="modal fade" tabindex="-1" aria-labelledby="rfq-specification-title" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered"><div class="modal-content">
+          <div class="modal-header"><h2 class="modal-title fs-5" id="rfq-specification-title">Additional specification</h2>
+            <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+          <div class="modal-body"><label class="form-label" for="rfq-specification-text">RFQ ${esc(number)}</label>
+            <textarea id="rfq-specification-text" class="form-control" maxlength="500" rows="6" aria-describedby="rfq-specification-count"></textarea>
+            <small id="rfq-specification-count"></small></div>
+          <div class="modal-footer"><button type="button" class="button-primary" data-specification-ok>OK</button></div>
+        </div></div>
+      </div>`;
+      const element = root.firstElementChild;
+      const textarea = element.querySelector('textarea');
+      const count = element.querySelector('#rfq-specification-count');
+      const modal = bootstrap.Modal.getOrCreateInstance(element);
+      const original = specificationDrafts.get(number) ?? savedSpecifications.get(number) ?? '';
+      textarea.value = original;
+      const updateCount = () => { count.textContent = `${textarea.value.length} / 500 characters`; };
+      updateCount();
+      textarea.addEventListener('input', updateCount);
+      element.addEventListener('shown.bs.modal', () => textarea.focus(), { once: true });
+      element.querySelector('[data-specification-ok]').addEventListener('click', () => {
+        const value = textarea.value.slice(0, 500);
+        if (value !== original) specificationDrafts.set(number, value);
+        button.textContent = button.title = value || 'Add specification';
+        modal.hide();
+      });
+      element.addEventListener('hidden.bs.modal', () => {
+        modal.dispose();
+        root.replaceChildren();
+        if (button.isConnected) button.focus();
+      }, { once: true });
+      modal.show();
+    }));
+  }
+
   function unwrap(value) { return value?.d || value; }
   function rows(value) { const data=unwrap(value);return Array.isArray(data?.results)?data.results:Array.isArray(data)?data:(data?[data]:[]); }
   function quote(value) { return String(value||'').trim().replace(/'/g,"''"); }
@@ -22,6 +85,29 @@
     return match?match.slice(1).map(value=>String(Number(value||0)).padStart(2,'0')).join(':'):String(input);
   }
   function escValue(value) { return value===null||value===undefined||value===''?'—':esc(String(value)); }
+  const rfqFilterFields = [
+    ['rfqNumber', 'RFQ Number', 'maxlength="10" placeholder="Exact RFQ number"'],
+    ['rfqStatus', 'Status', '', rfqStatuses.map(status => [status, status])],
+    ['rfqType', 'RFQ Type', 'maxlength="4"'],
+    ['description', 'Description', 'maxlength="40"'],
+    ['purchasingOrg', 'Purchasing Org.', 'maxlength="4"'],
+    ['purchasingGroup', 'Purchasing Group', 'maxlength="3"'],
+    ['companyCode', 'Company Code', 'maxlength="4"'],
+    ['deadlineFrom', 'Deadline from', 'type="date"'],
+    ['deadlineTo', 'Deadline to', 'type="date"']
+  ];
+
+  function filterForm(id, fields = rfqFilterFields) {
+    return `<form id="${id}" class="rfq-filters" data-rfq-filters>${fields.map(([name, label, attributes = '', options]) =>
+      `<label>${esc(label)}${options ? `<select class="form-control" name="${name}"><option value="">All statuses</option>${options.map(([key, text]) =>
+        `<option value="${esc(key)}">${esc(text)}</option>`).join('')}</select>` :
+        `<input class="form-control" name="${name}" ${attributes}>`}</label>`).join('')}</form>`;
+  }
+
+  function filterActions(id) {
+    return `<div class="rfq-heading-actions"><button type="submit" form="${id}" class="button-primary">Go</button><button type="reset" form="${id}" class="button-secondary" data-rfq-clear>Clear</button></div>`;
+  }
+
   function filtersFromForm(form) {
     const data=new FormData(form);const parts=[];
     const exact=[['RequestForQuotation','rfqNumber'],['RFQStatus','rfqStatus'],['RFQType','rfqType'],['PurchasingOrganization','purchasingOrg'],['PurchasingGroup','purchasingGroup'],['CompanyCode','companyCode']];
@@ -38,7 +124,7 @@
   }
   function nextQueryFromLink(link,top=pageSize) { if(!link)return '';try{const url=new URL(link,location.origin);url.searchParams.set('$top',String(top));return `?${url.searchParams.toString()}`}catch{return ''} }
   async function readAllRfq(entity,query,top=500) { const collected=[];let next=query;for(let page=0;next&&page<100;page++){const data=unwrap(await Portal.rfqOdata(entity,{query:next}));collected.push(...(Array.isArray(data?.results)?data.results:[]));next=nextQueryFromLink(data?.__next,top);}if(next)throw new Error(`The ${entity} result exceeded the 50,000-row safety limit.`);return collected; }
-  function fieldsCard(title,values) { return `<section class="card rfq-card"><h2>${esc(title)}</h2><div class="rfq-meta-grid">${values.map(([label,value])=>`<div><span>${esc(label)}</span><strong>${escValue(value)}</strong></div>`).join('')}</div></section>`; }
+  function fieldsCard(title,values,extra='') { return `<section class="card rfq-card"><h2>${esc(title)}</h2><div class="rfq-meta-grid">${values.map(([label,value])=>`<div><span>${esc(label)}</span><strong>${escValue(value)}</strong></div>`).join('')}${extra}</div></section>`; }
   function tableHtml(columns,data,variant='') { return `<div class="rfq-table-wrap"><table class="table rfq-table ${variant}"><thead><tr>${columns.map(col=>`<th>${esc(col.label)}</th>`).join('')}</tr></thead><tbody>${data.length?data.map(row=>`<tr>${columns.map(col=>`<td>${escValue(col.format?col.format(row[col.key]):row[col.key])}</td>`).join('')}</tr>`).join(''):`<tr><td colspan="${columns.length}" class="rfq-empty">No records found.</td></tr>`}</tbody></table></div>`; }
 
   function addStatusColumn(table) {
@@ -89,14 +175,15 @@
     Portal.$('#page-title').textContent='RFQ Inbox';Portal.$('#page-subtitle').textContent='Review sourcing requests and invite bidders';Portal.$('#view-label').textContent='RFQS & QUOTATIONS';
     if(detailNumber){renderDetail(content,{RequestForQuotation:detailNumber},()=>{Portal.setRoute('rfq','RFQ Inbox');renderList(content,back)});return}
     content.innerHTML=`<div class="rfq-toolbar"><button type="button" class="button-secondary" data-rfq-back>‹ &nbsp;Return to RFQs & Quotes</button><div><button type="button" class="button-secondary" data-rfq-refresh>Refresh</button><button type="button" class="button-primary" data-rfq-send disabled>Send Emails</button></div></div>
-      <section class="card rfq-card rfq-list-card"><div class="rfq-list-heading"><div><h2>Requests for Quotation</h2><p>Select one or more RFQs to email each registered bidder.</p></div><div class="rfq-heading-actions"><button type="submit" form="rfq-filter-form" class="button-primary">Go</button><button type="reset" form="rfq-filter-form" class="button-secondary" data-rfq-clear>Clear</button></div></div>
-      <form id="rfq-filter-form" class="rfq-filters" data-rfq-filters><label>RFQ Number<input class="form-control" name="rfqNumber" maxlength="10" placeholder="Exact RFQ number"></label><label>Status<select class="form-control" name="rfqStatus"><option value="">All statuses</option>${rfqStatuses.map(status=>`<option value="${esc(status)}">${esc(status)}</option>`).join('')}</select></label><label>RFQ Type<input class="form-control" name="rfqType" maxlength="4"></label><label>Description<input class="form-control" name="description" maxlength="40"></label><label>Purchasing Org.<input class="form-control" name="purchasingOrg" maxlength="4"></label><label>Purchasing Group<input class="form-control" name="purchasingGroup" maxlength="3"></label><label>Company Code<input class="form-control" name="companyCode" maxlength="4"></label><label>Deadline from<input class="form-control" type="date" name="deadlineFrom"></label><label>Deadline to<input class="form-control" type="date" name="deadlineTo"></label></form>
-      <div class="rfq-message" role="status" aria-live="polite">Loading RFQs…</div><div class="rfq-table-wrap"><table class="table rfq-table rfq-list-table rfq-selectable-table"><thead><tr><th><input type="checkbox" aria-label="Select all RFQs on this page" data-rfq-select-page></th><th>RFQ</th><th>Type</th><th>Description</th><th>Purchasing Organization</th><th>Purchasing Group</th><th>Company Code</th><th>Currency</th><th>Target Value</th><th>Quotation Deadline</th><th>Created By</th><th>Created On</th><th>Email Send</th><th>Email Date</th><th>Email Time</th><th></th></tr></thead><tbody data-rfq-rows></tbody></table></div>
+      <section class="card rfq-card rfq-list-card"><div class="rfq-list-heading"><div><h2>Requests for Quotation</h2><p>Select one or more RFQs to email each registered bidder.</p></div>${filterActions('rfq-filter-form')}</div>
+      ${filterForm('rfq-filter-form')}
+      <div class="rfq-message" role="status" aria-live="polite">Loading RFQs…</div><div class="rfq-table-wrap"><table class="table rfq-table rfq-list-table rfq-selectable-table"><thead><tr><th><input type="checkbox" aria-label="Select all RFQs on this page" data-rfq-select-page></th><th>RFQ</th><th>Type</th><th>Description</th><th>Additional specification</th><th>Purchasing Organization</th><th>Purchasing Group</th><th>Company Code</th><th>Currency</th><th>Target Value</th><th>Quotation Deadline</th><th>Created By</th><th>Created On</th><th>Email Send</th><th>Email Date</th><th>Email Time</th><th></th></tr></thead><tbody data-rfq-rows></tbody></table></div>
       <div class="rfq-pagination"><span data-rfq-count></span><div><button type="button" class="button-secondary" data-rfq-prev disabled>Previous</button><span data-rfq-page>Page 1</span><button type="button" class="button-secondary" data-rfq-next disabled>Next</button></div></div></section>`;
     addStatusColumn(content.querySelector('.rfq-selectable-table'));content.querySelector('[data-rfq-back]').addEventListener('click',back);
     const form=content.querySelector('[data-rfq-filters]');if(remembered.filterValues)Object.entries(remembered.filterValues).forEach(([key,val])=>{const input=form.elements.namedItem(key);if(input)input.value=val});
     const updateSend=()=>{content.querySelector('[data-rfq-send]').disabled=!remembered.selected.size};
-    const renderRows=(items,emailStatuses)=>{const tbody=content.querySelector('[data-rfq-rows]');tbody.innerHTML=items.length?items.map(row=>{const id=String(row.RequestForQuotation||'');const checked=remembered.selected.has(id);const email=emailStatuses[id]||{emailSend:'No',emailDate:'',emailTime:''};return `<tr><td><input type="checkbox" aria-label="Select RFQ ${esc(id)}" data-rfq-check="${esc(id)}" ${checked?'checked':''}></td><td><strong>${escValue(id)}</strong></td><td>${escValue(row.RFQType)}</td><td>${escValue(row.RFQDescription)}</td><td>${escValue(row.PurchasingOrganization)}</td><td>${escValue(row.PurchasingGroup)}</td><td>${escValue(row.CompanyCode)}</td><td>${escValue(row.DocumentCurrency)}</td><td>${escValue(row.TargetValue)}</td><td>${escValue(dateValue(row.QuotationDeadline))}</td><td>${escValue(row.USerFullName||row.CreatedBy)}</td><td>${escValue(dateValue(row.CreationDate))}</td><td>${escValue(email.emailSend)}</td><td>${escValue(dateValue(email.emailDate))}</td><td>${escValue(emailTimeValue(email.emailTime))}</td><td><button type="button" class="rfq-open" data-rfq-open="${esc(id)}" aria-label="Open RFQ ${esc(id)}">›</button></td></tr>`}).join(''):`<tr><td colspan="16" class="rfq-empty">No RFQs match these filters.</td></tr>`;
+    const renderRows=(items,emailStatuses)=>{const tbody=content.querySelector('[data-rfq-rows]');tbody.innerHTML=items.length?items.map(row=>{const id=String(row.RequestForQuotation||'');const checked=remembered.selected.has(id);const email=emailStatuses[id]||{emailSend:'No',emailDate:'',emailTime:''};return `<tr><td><input type="checkbox" aria-label="Select RFQ ${esc(id)}" data-rfq-check="${esc(id)}" ${checked?'checked':''}></td><td><strong>${escValue(id)}</strong></td><td>${escValue(row.RFQType)}</td><td>${escValue(row.RFQDescription)}</td><td>${specificationField(id)}</td><td>${escValue(row.PurchasingOrganization)}</td><td>${escValue(row.PurchasingGroup)}</td><td>${escValue(row.CompanyCode)}</td><td>${escValue(row.DocumentCurrency)}</td><td>${escValue(row.TargetValue)}</td><td>${escValue(dateValue(row.QuotationDeadline))}</td><td>${escValue(row.USerFullName||row.CreatedBy)}</td><td>${escValue(dateValue(row.CreationDate))}</td><td data-rfq-email-status>${escValue(email.emailSend)}</td><td data-rfq-email-date>${escValue(dateValue(email.emailDate))}</td><td data-rfq-email-time>${escValue(emailTimeValue(email.emailTime))}</td><td><button type="button" class="rfq-open" data-rfq-open="${esc(id)}" aria-label="Open RFQ ${esc(id)}">›</button></td></tr>`}).join(''):`<tr><td colspan="17" class="rfq-empty">No RFQs match these filters.</td></tr>`;
+      bindSpecificationFields(tbody);
       content.querySelector('.rfq-message').textContent=items.length?`Loaded ${items.length} RFQ${items.length===1?'':'s'} on this page.`:'No RFQs found.';
       tbody.querySelectorAll('[data-rfq-check]').forEach(box=>box.addEventListener('change',()=>{const row=items.find(item=>String(item.RequestForQuotation)===box.dataset.rfqCheck);if(!row)return;if(box.checked)remembered.selected.set(box.dataset.rfqCheck,row);else remembered.selected.delete(box.dataset.rfqCheck);updateSend();}));
       const openRfq=id=>{const row=items.find(item=>String(item.RequestForQuotation)===id);if(row)renderDetail(content,row,()=>{Portal.setRoute('rfq','RFQ Inbox');renderList(content,back)})};
@@ -106,7 +193,7 @@
       selectPage.addEventListener('change',()=>{for(const row of items){const id=String(row.RequestForQuotation||'');if(selectPage.checked)remembered.selected.set(id,row);else remembered.selected.delete(id)}renderRows(items,emailStatuses);updateSend();});
       updateSend();
     };
-    async function load(query=remembered.query,reset=false) { const message=content.querySelector('.rfq-message');message.textContent='Loading RFQs from SAP…';content.querySelector('[data-rfq-next]').disabled=true;try{const data=unwrap(await Portal.rfqOdata('RFQ_Header',{query}));const items=Array.isArray(data?.results)?data.results:[];const emailStatuses={};if(items.length){const rfqNumbers=items.map(row=>String(row.RequestForQuotation||'').trim()).filter(Boolean);const response=await fetch('/api/rfq/email-details',{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json'},body:JSON.stringify({rfqNumbers})});const result=await response.json().catch(()=>({}));if(!response.ok)throw new Error(result.error||`Could not load RFQ email details (${response.status}).`);Object.assign(emailStatuses,result.statuses||{});for(const rfqNumber of rfqNumbers)if(!Object.prototype.hasOwnProperty.call(emailStatuses,rfqNumber))throw new Error(`Email status is missing for RFQ ${rfqNumber}.`);}remembered.query=query;remembered.next=nextQueryFromLink(data?.__next);renderRows(items,emailStatuses);const next=content.querySelector('[data-rfq-next]');next.disabled=!remembered.next;content.querySelector('[data-rfq-prev]').disabled=!remembered.previous.length;content.querySelector('[data-rfq-page]').textContent=`Page ${remembered.previous.length+1}`;content.querySelector('[data-rfq-count]').textContent=data?.__count?`${data.__count} matching RFQs`:`${items.length} RFQs on this page`;}catch(error){message.textContent=`Could not load RFQs: ${error.message}`;content.querySelector('[data-rfq-rows]').innerHTML=`<tr><td colspan="16" class="rfq-empty rfq-error">SAP RFQ data or CBO email details could not be loaded. Check SAP access and the RFQ service configuration.<small>${esc(error.message)}</small></td></tr>`;content.querySelector('[data-rfq-page]').textContent=`Page ${remembered.previous.length+1}`;}}
+    async function load(query=remembered.query,reset=false) { const message=content.querySelector('.rfq-message');message.textContent='Loading RFQs from SAP…';content.querySelector('[data-rfq-next]').disabled=true;try{const data=unwrap(await Portal.rfqOdata('RFQ_Header',{query}));const items=Array.isArray(data?.results)?data.results:[];const rfqNumbers=items.map(row=>String(row.RequestForQuotation||'').trim()).filter(Boolean);const emailStatuses=rfqNumbers.length?await readEmailDetails(rfqNumbers):{};remembered.query=query;remembered.next=nextQueryFromLink(data?.__next);renderRows(items,emailStatuses);const next=content.querySelector('[data-rfq-next]');next.disabled=!remembered.next;content.querySelector('[data-rfq-prev]').disabled=!remembered.previous.length;content.querySelector('[data-rfq-page]').textContent=`Page ${remembered.previous.length+1}`;content.querySelector('[data-rfq-count]').textContent=data?.__count?`${data.__count} matching RFQs`:`${items.length} RFQs on this page`;}catch(error){message.textContent=`Could not load RFQs: ${error.message}`;content.querySelector('[data-rfq-rows]').innerHTML=`<tr><td colspan="17" class="rfq-empty rfq-error">SAP RFQ data or CBO email details could not be loaded. Check SAP access and the RFQ service configuration.<small>${esc(error.message)}</small></td></tr>`;content.querySelector('[data-rfq-page]').textContent=`Page ${remembered.previous.length+1}`;}}
     form.addEventListener('submit',event=>{event.preventDefault();remembered.filterValues=Object.fromEntries(new FormData(form).entries());remembered.previous=[];remembered.selected.clear();load(queryFor(filtersFromForm(form)),true)});
     content.querySelector('[data-rfq-clear]').addEventListener('click',()=>setTimeout(()=>{remembered.filterValues=null;remembered.previous=[];remembered.selected.clear();load(queryFor([]),true)},0));
     content.querySelector('[data-rfq-refresh]').addEventListener('click',()=>load(remembered.query,true));
@@ -121,24 +208,29 @@
     Portal.setRoute('rfq','RFQ Inbox',rfqNumber);
     Portal.$('#page-title').textContent=`RFQ ${rfqNumber}`;Portal.$('#page-subtitle').textContent='Request for Quotation details';Portal.$('#view-label').textContent='RFQ DETAILS';
     const supplierMode=Boolean(new URLSearchParams(location.search).get('token'));
-    content.innerHTML=`<div class="rfq-toolbar"><button type="button" class="button-secondary" data-rfq-return>‹ &nbsp;Back to RFQ Inbox</button>${supplierMode?'<button type="button" class="button-primary" data-rfq-quote>Submit Quotation</button>':'<button type="button" class="button-primary" data-rfq-send-one>Send Emails</button>'}</div><div class="rfq-message" role="status" aria-live="polite">Loading RFQ details…</div><div data-rfq-detail></div>`;
+    content.innerHTML=`<div class="rfq-toolbar"><button type="button" class="button-secondary" data-rfq-return>‹ &nbsp;Back to RFQ Inbox</button>${supplierMode?'<button type="button" class="button-primary" data-rfq-quote>Submit Quotation</button>':'<button type="button" class="button-primary" data-rfq-send-one disabled>Send Emails</button>'}</div><div class="rfq-message" role="status" aria-live="polite">Loading RFQ details…</div><div data-rfq-detail></div>`;
     content.querySelector('[data-rfq-return]').addEventListener('click',back);if(!supplierMode)content.querySelector('[data-rfq-send-one]').addEventListener('click',()=>sendBatch([selected],content));
     try {
       const filter=`RequestForQuotation eq '${quote(rfqNumber)}'`;
       const [headerData,itemData,bidderData]=await Promise.all([
         Portal.rfqOdata('RFQ_Header',{query:`?$filter=${encodeURIComponent(filter)}&$select=${encodeURIComponent(headerFields)}&$top=1`}),
         readAllRfq('RFQ_Item',`?$filter=${encodeURIComponent(filter)}&$select=${encodeURIComponent(itemFields)}&$top=500`),
-        readAllRfq('RFQ_Bidder',`?$filter=${encodeURIComponent(filter)}&$select=${encodeURIComponent(bidderFields)}&$top=500`)
+        readAllRfq('RFQ_Bidder',`?$filter=${encodeURIComponent(filter)}&$select=${encodeURIComponent(bidderFields)}&$top=500`),
+        supplierMode ? null : readEmailDetails([rfqNumber])
       ]);
       const header=rows(headerData)[0]||selected;const items=itemData;const bidders=bidderData;
       if(supplierMode)content.querySelector('[data-rfq-quote]').addEventListener('click',()=>window.RfqQuotation.render(content,header,back));
       content.querySelector('.rfq-message').textContent='';
       content.querySelector('[data-rfq-detail]').innerHTML=`<div class="rfq-detail-heading"><div><h2>${escValue(header.RFQDescription||'Request for Quotation')}</h2><p>${escValue(header.RequestForQuotation)} <span class="rfq-state">In Preparation</span></p></div></div>
-        ${fieldsCard('RFQ Header', [['RFQ Type',header.RFQType],['Language',header.Language],['Purchasing Organization',header.PurchasingOrganization],['Purchasing Group',header.PurchasingGroup],['Company Code',header.CompanyCode],['Document Currency',header.DocumentCurrency],['Target Value',header.TargetValue],['Quotation Deadline',dateValue(header.QuotationDeadline)],['Publishing Date',dateValue(header.PublishingDate)],['Follow-On Document Type',header.FollowOnDocumentType],['Approver','Not started'],['Created By',header.USerFullName||header.CreatedBy],['Created On',dateValue(header.CreationDate)]])}
+        ${fieldsCard('RFQ Header', [['RFQ Type',header.RFQType],['Language',header.Language],['Purchasing Organization',header.PurchasingOrganization],['Purchasing Group',header.PurchasingGroup],['Company Code',header.CompanyCode],['Document Currency',header.DocumentCurrency],['Target Value',header.TargetValue],['Quotation Deadline',dateValue(header.QuotationDeadline)],['Publishing Date',dateValue(header.PublishingDate)],['Follow-On Document Type',header.FollowOnDocumentType],['Approver','Not started'],['Created By',header.USerFullName||header.CreatedBy],['Created On',dateValue(header.CreationDate)]], supplierMode ? '' : `<div><span>Additional specification</span>${specificationField(rfqNumber)}</div>`)}
         <section class="card rfq-card"><div class="rfq-card-heading"><h2>RFQ Items</h2><span>${items.length} item${items.length===1?'':'s'}</span></div>${tableHtml([
           {key:'RequestForQuotationItem',label:'Item'}, {key:'ScheduleLine',label:'Schedule'}, {key:'ShortText',label:'Description'}, {key:'Material',label:'Material'}, {key:'MaterialGroup',label:'Material Group'}, {key:'Plant',label:'Plant'}, {key:'RequestedQuantity',label:'Requested Qty'}, {key:'OrderQuantityUnit',label:'Order Unit'}, {key:'BaseUnit',label:'Base Unit'}, {key:'DeliveryDate',label:'Delivery Date',format:dateValue}, {key:'PurchaseRequisition',label:'Purchase Requisition'}, {key:'PurchaseRequisitionItem',label:'PR Item'}, {key:'IncotermsClassification',label:'Incoterms'}, {key:'IncotermsLocation1',label:'Location 1'}, {key:'IncotermsLocation2',label:'Location 2'}, {key:'Manufacturer',label:'Manufacturer'}, {key:'ManufacturerPartNumber',label:'Manufacturer Part No.'}
         ],items,'rfq-items-table')}</section>
         <section class="card rfq-card"><div class="rfq-card-heading"><h2>RFQ Bidders</h2><span>${bidders.length} bidder${bidders.length===1?'':'s'}</span></div>${tableHtml([{key:'Supplier',label:'Supplier'},{key:'SupplierName',label:'Supplier Name'},{key:'Email',label:'Email ID'},{key:'PartnerFunction',label:'Partner Function'},{key:'PartnerCounter',label:'Partner Counter'}],bidders,'rfq-bidders-table')}</section>`;
+      if (!supplierMode) {
+        bindSpecificationFields(content.querySelector('[data-rfq-detail]'));
+        content.querySelector('[data-rfq-send-one]').disabled = false;
+      }
     } catch(error) { const message=content.querySelector('.rfq-message');message.innerHTML=`<div class="rfq-error">Could not load this RFQ: ${esc(error.message)}</div>`; }
   }
 
@@ -163,6 +255,8 @@
   async function sendBatch(rfqRows,content) {
     if(!rfqRows.length)return;
     const rfqNumbers=[...new Set(rfqRows.map(row=>String(row.RequestForQuotation||'').trim()).filter(Boolean))];
+    const specifications = new Map(rfqNumbers.filter(number => specificationDrafts.has(number)).map(number => [number, specificationDrafts.get(number)]));
+    const sentRfqs = new Set();
     let existingRfqs=new Set();
     try {
       const response=await fetch('/api/rfq/email-status',{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json'},body:JSON.stringify({rfqNumbers})});
@@ -188,18 +282,53 @@
             const supplierNumber=String(bidder.Supplier).trim();const key=email.add(number,supplierNumber,'','Processing','Sending invitation…');recipientCount++;
             email.progress(rfqIndex+1,rfqRows.length,number,supplierIndex+1,suppliers.length,supplierNumber);
             try {
-              const response=await fetch('/api/mail/send-rfq-invitation',{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json'},body:JSON.stringify({rfqNumber:number,supplierNumber,resend:existingRfqs.has(number)})});
+              const response=await fetch('/api/mail/send-rfq-invitation',{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json'},body:JSON.stringify({rfqNumber:number,supplierNumber,resend:existingRfqs.has(number),Addtionalspecification:specifications.get(number)})});
               const result=await response.json().catch(()=>({}));if(!response.ok){const error=new Error(result.error||result.message||`Mail service responded with status ${response.status}.`);error.emailSent=Boolean(result.emailSent);error.email=result.email||'';throw error;}
+              sentRfqs.add(number);
               email.update(key,result.email||'', 'Sent', result.message||'Invitation sent successfully.');sent++;
-            } catch(error) { if(error.emailSent){email.update(key,error.email,'Sent',error.message);sent++;trackingFailed++;}else{email.update(key,'','Failed',error.message||'An unexpected error occurred.');failed++;} }
+            } catch(error) { if(error.emailSent){sentRfqs.add(number);email.update(key,error.email,'Sent',error.message);sent++;trackingFailed++;}else{email.update(key,'','Failed',error.message||'An unexpected error occurred.');failed++;} }
           }
         } catch(error) { email.add(number,'—','—','Failed',error.message||'Could not read RFQ bidders.');failed++; }
       }
     } finally {
-      const title = failed || trackingFailed
+      let refreshError = '';
+      const sentNumbers = [...sentRfqs];
+      try {
+        const statuses = {};
+        for (let offset = 0; offset < sentNumbers.length; offset += pageSize) {
+          Object.assign(statuses, await readEmailDetails(sentNumbers.slice(offset, offset + pageSize)));
+        }
+        for (const number of sentNumbers) {
+          if (!specifications.has(number)) continue;
+          const expected = specifications.get(number);
+          if (savedSpecifications.get(number) === expected) {
+            if (specificationDrafts.get(number) === expected) specificationDrafts.delete(number);
+          } else {
+            refreshError = 'SAP did not confirm all additional specification updates. Unconfirmed edits are still pending.';
+          }
+        }
+        for (const field of content.querySelectorAll('[data-rfq-specification]')) {
+          const number = field.dataset.rfqSpecification;
+          if (!sentRfqs.has(number)) continue;
+          const value = specificationDrafts.get(number) ?? savedSpecifications.get(number);
+          field.textContent = field.title = value || 'Add specification';
+          const row = field.closest('tr');
+          if (!row) continue;
+          row.querySelector('[data-rfq-email-status]').textContent = statuses[number].emailSend || 'No';
+          row.querySelector('[data-rfq-email-date]').textContent = dateValue(statuses[number].emailDate) || '?';
+          row.querySelector('[data-rfq-email-time]').textContent = emailTimeValue(statuses[number].emailTime) || '?';
+        }
+      } catch (error) {
+        refreshError = `Could not reload RFQ email details: ${error.message}`;
+      }
+      if (refreshError) {
+        const message = content.querySelector('.rfq-message');
+        if (message) message.textContent = refreshError;
+      }
+      const title = failed || trackingFailed || refreshError
         ? (sent ? 'RFQ invitations sent with follow-up items' : 'RFQ invitations could not be sent')
         : 'RFQ invitations sent';
-      email.complete(title, `${rfqRows.length} RFQ${rfqRows.length===1?'':'s'} processed · ${sent} sent · ${failed} failed${trackingFailed?` · ${trackingFailed} CBO tracking update${trackingFailed===1?'':'s'} failed`:''}${recipientCount?' · '+recipientCount+' bidder invitations':''}`);
+      email.complete(title, `${rfqRows.length} RFQ${rfqRows.length===1?'':'s'} processed · ${sent} sent · ${failed} failed${trackingFailed?` · ${trackingFailed} CBO tracking update${trackingFailed===1?'':'s'} failed`:''}${recipientCount?' · '+recipientCount+' bidder invitations':''}${refreshError ? ' ? ' + refreshError : ''}`);
       remembered.selected.clear();
       content.querySelectorAll('[data-rfq-check]').forEach(input=>{input.checked=false});
       const selectPage=content.querySelector('[data-rfq-select-page]');if(selectPage){selectPage.checked=false;selectPage.indeterminate=false;}
@@ -207,5 +336,5 @@
     }
   }
 
-  window.RfqInbox={renderList,renderSupplierList};
+  window.RfqInbox={renderList,renderSupplierList,filterForm,filterActions,filtersFromForm};
 })();

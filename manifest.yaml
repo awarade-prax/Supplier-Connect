@@ -16,7 +16,7 @@ applications:
       PORTAL_BASE_URL: https://supplier-connect-portal-praxisinfosolutions.cfapps.in30.hana.ondemand.com
       SAP_BP_ODATA_SERVICE_ROOT: https://my426023-api.s4hana.cloud.sap/sap/opu/odata/sap/API_BUSINESS_PARTNER
       SAP_ODATA_SERVICE_ROOT: https://my426023-api.s4hana.cloud.sap/sap/opu/odata/sap/YY1_SUPPLIER_ONBOARDING_CDS
-      SAP_PASSWORD: ((SAP_PASSWORD))
-      SAP_USERNAME: ((SAP_USERNAME))
+      SAP_USERNAME: 'API_USER'
+      SAP_PASSWORD: 'CRmas/2DM~{CcZhc8LHCEB%pPJ75R[7nHPP&WouL'
       SAP_RFQ_ODATA_SERVICE_ROOT: https://my426023-api.s4hana.cloud.sap/sap/opu/odata/sap/Z_RFQ_SUPP_PORTAL_SB
       SAP_RFQ_PORTAL_ODATA_SERVICE_ROOT: https://my426023-api.s4hana.cloud.sap/sap/opu/odata/sap/YY1_RFQ_PORTAL_CDS

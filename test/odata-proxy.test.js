@@ -79,6 +79,13 @@ test('OData forwarding, email workflows, and quotation draft/submission', { time
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
       const payload = JSON.parse(Buffer.concat(chunks));
+      if (req.method === 'PATCH' && Object.hasOwn(payload, 'Addtionalspecification')) {
+        assert.equal(requestUrl.pathname, `/sap/YY1_RFQ_PORTAL(guid'${invitationUuid}')`);
+        assert.deepEqual(Object.keys(payload), ['Addtionalspecification']);
+        Object.assign(invitationHeader, payload);
+        res.statusCode = 204;
+        return res.end();
+      }
       if (!('Status' in payload)) {
         assert.equal(req.method, 'POST');
         assert.equal(payload.Supplier, undefined);
@@ -310,6 +317,23 @@ test('OData forwarding, email workflows, and quotation draft/submission', { time
   assert.equal(resend.status, 200);
   await resend.arrayBuffer();
   assert.equal(invitationItems.length, 1);
+  await t.test('RFQ invitations save and reload additional specifications', async () => {
+    const invitation = { rfqNumber: '7000000001', supplierNumber: '1001', resend: true };
+    assert.equal(invitationHeader.Addtionalspecification, undefined);
+    const oversized = await mail('send-rfq-invitation', { ...invitation, Addtionalspecification: 'x'.repeat(501) });
+    assert.equal(oversized.status, 400);
+    const editedText = 'x'.repeat(498) + '\ny';
+    const edited = await mail('send-rfq-invitation', { ...invitation, Addtionalspecification: editedText });
+    assert.equal(edited.status, 200);
+    const read = await fetch(`${base}/api/rfq/email-details`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ rfqNumbers: [invitation.rfqNumber] })
+    });
+    assert.equal(read.status, 200);
+    assert.equal((await read.json()).specifications[invitation.rfqNumber], editedText);
+    const cleared = await mail('send-rfq-invitation', { ...invitation, Addtionalspecification: '' });
+    assert.equal(cleared.status, 200);
+    assert.equal(invitationHeader.Addtionalspecification, '');
+  });
   failEmailDetails = true;
   const trackingFailure = await mail('send-rfq-invitation', { rfqNumber: '7000000001', supplierNumber: '1001', resend: true });
   assert.equal(trackingFailure.status, 502);
@@ -424,7 +448,7 @@ test('OData forwarding, email workflows, and quotation draft/submission', { time
   }
 });
 
-test('Repeat RFQ invitations cannot create or revise an existing quotation through the create flow', { timeout: 10000 }, async t => {
+test('Supplier drafts reuse the SAP quotation and CBO version across invitations and submission', { timeout: 10000 }, async t => {
   const token = 'rfq_' + 'a'.repeat(64);
   const replacementToken = 'rfq_' + 'b'.repeat(64);
   const seller = '0000000001';
@@ -434,6 +458,11 @@ test('Repeat RFQ invitations cannot create or revise an existing quotation throu
   const writes = [];
   let quotation;
   let price = '';
+  let cboHeader;
+  let cboItem;
+  let failCboSubmit = true;
+  const cboUuid = '33333333-3333-3333-3333-333333333333';
+  const itemUuid = '44444444-4444-4444-4444-444444444444';
   const upstream = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     const entity = url.pathname.split('/').pop();
@@ -448,14 +477,41 @@ test('Repeat RFQ invitations cannot create or revise an existing quotation throu
       return reply({ results: [{ AccessToken: suppliedToken, SAP_UUID: '11111111-1111-1111-1111-111111111111', Supplier: seller, RFQNumber: rfq }] });
     }
     if (entity === 'RFQ_Bidder') return reply({ results: [{ Supplier: seller, RequestForQuotation: rfq }] });
+    if (entity === 'Bidderwise_Open_RFQ') return reply({ results: [{ Supplier: seller, RequestForQuotation: rfq }] });
     if (entity === 'RFQ_Header') return reply({ results: [{ RequestForQuotation: rfq, QuotationDeadline: '2027-01-01' }] });
     if (entity === 'A_SupplierQuotation') return reply({ results: [foreign, quotation].filter(Boolean) });
     const item = () => ({ SupplierQuotation: number, SupplierQuotationItem: '10', RequestForQuotationItem: '00010', NetPriceAmount: price });
+    if (entity === 'to_SupplierQuotationItem') return reply({ results: [item()] });
+    if (req.method === 'GET' && entity === `A_SupplierQuotation('${number}')`) return reply(quotation);
+    if (entity === 'YY1_QUOTATIONPORTAL' && req.method === 'GET') return reply({ results: cboHeader ? [cboHeader] : [] });
+    if (entity === 'YY1_QUOTATIONITEM_QUOTATIONPOR') return reply({ results: cboItem ? [cboItem] : [] });
+    if (entity.startsWith('YY1_') || entity === 'to_QuotationItem') {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const data = JSON.parse(Buffer.concat(chunks));
+      if (entity === 'YY1_QUOTATIONPORTAL') {
+        assert.equal(cboHeader, undefined);
+        cboHeader = { ...data, SAP_UUID: cboUuid };
+        return reply(cboHeader);
+      }
+      if (entity === 'to_QuotationItem') {
+        assert.equal(cboItem, undefined);
+        cboItem = { ...data, SAP_UUID: itemUuid };
+        return reply(cboItem);
+      }
+      if (data.QuotationStatus === '02' && failCboSubmit) {
+        failCboSubmit = false;
+        res.statusCode = 502;
+        return reply({});
+      }
+      Object.assign(entity.startsWith('YY1_QUOTATIONPORTAL(') ? cboHeader : cboItem, data);
+      return reply({});
+    }
     if (entity === 'A_SupplierQuotationItem') return reply({ results: [item()] });
     if (req.method === 'GET' && entity.startsWith('A_SupplierQuotationItem(')) return reply(item());
     writes.push(entity.split('(')[0]);
     if (entity === 'CreateFromRFQ') {
-      quotation = { SupplierQuotation: number, Supplier: seller, RequestForQuotation: rfq, QTNLifecycleStatus: '01' };
+      quotation = { SupplierQuotation: number, Supplier: seller, RequestForQuotation: rfq, QTNLifecycleStatus: '01', QuotationSubmissionDate: '2026-12-01' };
       return reply(quotation);
     }
     if (entity.startsWith('A_SupplierQuotationItem(') && req.method === 'PATCH') {
@@ -480,7 +536,7 @@ test('Repeat RFQ invitations cannot create or revise an existing quotation throu
     cwd: path.join(__dirname, '..'),
     env: { ...process.env, PORT: '0', SAP_USERNAME: 'test', SAP_PASSWORD: 'test',
       SAP_ODATA_SERVICE_ROOT: root, SAP_RFQ_ODATA_SERVICE_ROOT: root,
-      SAP_RFQ_PORTAL_ODATA_SERVICE_ROOT: root, SAP_QTN_PROCESS_SERVICE_ROOT: root },
+      SAP_RFQ_PORTAL_ODATA_SERVICE_ROOT: root, SAP_QTN_PROCESS_SERVICE_ROOT: root, SAP_QUOTATION_CBO_SERVICE_ROOT: root },
     stdio: ['ignore', 'pipe', 'pipe']
   });
   t.after(() => child.kill());
@@ -500,13 +556,16 @@ test('Repeat RFQ invitations cannot create or revise an existing quotation throu
   assert.equal(companyBidders.status, 200);
   assert.deepEqual((await companyBidders.json()).d.results, [{ Supplier: seller, RequestForQuotation: rfq }]);
   const save = (body, accessToken = replacementToken) => fetch(base + '/quotation', {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Supplier-Access-Token': accessToken },
+    method: body.SupplierQuotation ? 'PATCH' : 'POST', headers: { 'Content-Type': 'application/json', 'X-Supplier-Access-Token': accessToken },
     body: JSON.stringify({ RFQNumber: rfq, QuotationSubmissionDate: '2026-12-01', ...body })
   });
 
-  const draft = await save({ Status: '01', Items: [{ RFQItem: '00010', Price: '10.00' }] }, token);
+  const draft = await save({ Status: '01', HeaderRemarks: 'Draft note', PFCharges: '10.125', Items: [{ RFQItem: '00010', Price: '10.00', SpecialConditions: 'Keep dry' }] }, token);
   assert.equal(draft.status, 200);
   assert.equal((await draft.json()).status, '01');
+  assert.equal(cboHeader.QuotationStatus, '01');
+  assert.equal(cboHeader.HeaderRemarks, 'Draft note');
+  assert.equal(cboItem.ItemRemarks, 'Keep dry');
   assert.equal((await save({ Status: '02' })).status, 409);
   const companyUrl = `http://127.0.0.1:${port}/company/api/quotations`;
   const anonymousCompanyList = await fetch(companyUrl);
@@ -521,19 +580,38 @@ test('Repeat RFQ invitations cannot create or revise an existing quotation throu
 
   const { results } = await (await read(`?rfq=${rfq}`)).json();
   assert.deepEqual(results.map(row => row.SupplierQuotation), [number]);
-  assert.deepEqual((await (await read('?mode=revise')).json()).results.map(row => row.SupplierQuotation), [number]);
-  assert.equal((await (await read(`/${number}?mode=revise`)).json()).items[0].NetPriceAmount, '10.00');
+  assert.deepEqual((await (await read('?mode=draft')).json()).results.map(row => row.SupplierQuotation), [number]);
+  const editable = await (await read(`/${number}?mode=draft`)).json();
+  assert.equal(editable.items[0].NetPriceAmount, '10.00');
+  assert.equal(editable.items[0].ItemRemarks, 'Keep dry');
+  assert.equal(editable.header.HeaderRemarks, 'Draft note');
+  assert.equal(editable.header.PFCharges, '10.125');
   assert.equal((await save({ SupplierQuotation: foreign.SupplierQuotation })).status, 403);
 
-  const submitted = await save({ SupplierQuotation: number, Status: '02', Items: [{ RFQItem: '00010', Price: '12.50' }] });
+  const submission = { SupplierQuotation: number, Status: '02', HeaderRemarks: 'Final note', Freight: '2.500',
+    Items: [{ RFQItem: '00010', Price: '12.50', SpecialConditions: '' }] };
+  const partial = await save(submission);
+  assert.equal(partial.status, 502);
+  assert.equal((await partial.json()).supplierQuotation, number);
+  assert.equal(quotation.QTNLifecycleStatus, '02');
+  assert.equal(cboHeader.QuotationStatus, '01');
+  const submitted = await save(submission);
   assert.equal(submitted.status, 200);
   assert.equal((await submitted.json()).status, '02');
+  assert.equal(cboHeader.QuotationStatus, '02');
+  assert.equal(cboHeader.IsLatest, true);
+  assert.equal(cboHeader.VersionNo, '001');
+  assert.equal(cboItem.NetPriceAmount, '12.50');
+  assert.equal(cboItem.ItemRemarks, '');
+  assert.equal(cboHeader.HeaderRemarks, 'Final note');
+  assert.equal(cboHeader.PFCharges, '10.125');
+  assert.equal(cboHeader.Freight, '2.500');
   for (const lifecycle of ['02', '03', '04', '']) {
     quotation.QTNLifecycleStatus = lifecycle;
     assert.equal((await save({})).status, 409);
     assert.equal((await save({ SupplierQuotation: number })).status, 409);
-    assert.equal((await read(`/${number}?mode=revise`)).status, 409);
-    assert.deepEqual((await (await read('?mode=revise')).json()).results, []);
+    assert.equal((await read(`/${number}?mode=draft`)).status, 409);
+    assert.deepEqual((await (await read('?mode=draft')).json()).results, []);
   }
   assert.deepEqual(writes, ['CreateFromRFQ', 'A_SupplierQuotationItem', 'A_SupplierQuotationItem', 'Submit']);
 });
@@ -579,6 +657,15 @@ async function verifyQuotationFlow(t, supplierView) {
       assert.ok(filter.includes(`RequestForQuotation eq '${rfq}'`));
       return reply({ __count: '1', results: [{ Supplier: supplier, RequestForQuotation: rfq, SupplierName: 'Invited bidder' }] });
     }
+    if (entity === 'Z_SUPPLIER_QTN_OPEN') {
+      const filter = url.searchParams.get('$filter');
+      assert.ok(filter.includes(`Supplier eq '${supplier}'`));
+      return reply({ results: [
+        quotation,
+        { ...quotation, SupplierQuotation: '8000000098', Supplier: 'foreign' },
+        { ...quotation, SupplierQuotation: '8000000099', QTNLifecycleStatus: '01' }
+      ] });
+    }
     if (entity === 'A_SupplierQuotation') return reply({ results: [
       { SupplierQuotation: '8000000099', QTNLifecycleStatus: '01' },
       ...(quotation ? [quotation] : [])
@@ -594,7 +681,16 @@ async function verifyQuotationFlow(t, supplierView) {
       calls.push(url.searchParams.has('$select') ? 'read keys' : 'read items');
       return reply({ results: items });
     }
+    if (entity.startsWith('A_SupplierQuotation') && req.method === 'PATCH') {
+      for (const field of ['PFCharges', 'InstallationSoftwareCharges', 'Freight', 'Insurance']) {
+        assert.equal(Object.hasOwn(body, field), false);
+      }
+    }
     if (entity.startsWith('A_SupplierQuotationItem(') && req.method === 'PATCH') {
+      if (Object.hasOwn(body, 'ScheduleLineDeliveryDate')) {
+        res.statusCode = 400;
+        return res.end(JSON.stringify({ error: { message: 'Schedule line delivery date is read-only.' } }));
+      }
       const item = items.find(item => entity.includes(`SupplierQuotationItem='${item.SupplierQuotationItem}'`));
       assert.ok(item);
       calls.push(`patch ${item.SupplierQuotationItem}`);
@@ -663,7 +759,7 @@ async function verifyQuotationFlow(t, supplierView) {
     cwd: path.join(__dirname, '..'),
     env: { ...process.env, PORT: '0', SAP_USERNAME: 'test', SAP_PASSWORD: 'test',
       SAP_ODATA_SERVICE_ROOT: root, SAP_RFQ_ODATA_SERVICE_ROOT: root, SAP_RFQ_PORTAL_ODATA_SERVICE_ROOT: root,
-      SAP_QUOTATION_CBO_SERVICE_ROOT: root, SAP_QTN_PROCESS_SERVICE_ROOT: root },
+      SAP_QUOTATION_CBO_SERVICE_ROOT: root, SAP_QTN_PROCESS_SERVICE_ROOT: root, SAP_SUBMITTED_QUOTATION_ODATA_SERVICE_ROOT: root },
     stdio: ['ignore', 'pipe', 'pipe']
   });
   t.after(() => child.kill());
@@ -682,6 +778,7 @@ async function verifyQuotationFlow(t, supplierView) {
     body: JSON.stringify({
       RFQNumber: number, Supplier: supplierView ? 'tampered' : supplier, QuotationSubmissionDate: '2026-12-01',
       SupplyLocation: "Supplier's depot", HeaderRemarks: 'Test quote', Status: '02',
+      PFCharges: '10.125', InstallationSoftwareCharges: '25.000', Freight: '3.250', Insurance: '0',
       Items: items.map(item => ({
         RFQItem: item.RequestForQuotationItem, Price: '12.50', QuotedQuantity: '40',
         DeliveryDate: '2026-12-31', SpecialConditions: 'Keep dry'
@@ -710,10 +807,16 @@ async function verifyQuotationFlow(t, supplierView) {
   assert.equal(retry.status, 200, JSON.stringify(result));
   assert.equal(result.supplierQuotation, number);
   assert.equal(result.cbo.itemCount, 2);
+  assert.equal(parents[0].PFCharges, '10.125');
+  assert.equal(parents[0].InstallationSoftwareCharges, '25.000');
+  assert.equal(parents[0].Freight, '3.250');
+  assert.equal(parents[0].Insurance, '0');
   assert.equal(parents[0].IsLatest, true);
   assert.equal(children.length, 2);
   assert.equal(children[0].NetPriceAmount, '12.50');
   assert.equal(children[0].ItemRemarks, 'Keep dry');
+  assert.equal(quotation.QTNLifecycleStatus, '02');
+  assert.equal(children[0].ScheduleLineDeliveryDate, '/Date(1798675200000)/');
   assert.equal(calls.filter(call => call === 'create').length, 1);
   assert.equal(calls.filter(call => call === 'submit').length, 1);
   assert.equal((await save()).status, 409);
@@ -728,9 +831,23 @@ async function verifyQuotationFlow(t, supplierView) {
   assert.deepEqual((await list.json()).results.map(row => row.SupplierQuotation), [number]);
   assert.equal(calls.length, beforeList);
   assert.equal((await fetch(detail).then(response => response.json())).items[0].NetPriceAmount, '12.50');
-  const revised = await fetch(detail, {
-    method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ PaymentTerms: '0001', Items: [{ SupplierQuotationItem: '30', NetPriceAmount: '15.250' }] })
+  const supplierDetail = `${api}/rfq/quotations/${number}?mode=revise`;
+  if (supplierView) {
+    const revisionList = `${api}/rfq/quotations?mode=revise`;
+    assert.equal((await fetch(revisionList)).status, 401);
+    const response = await fetch(revisionList, { headers: supplierHeaders });
+    assert.equal(response.status, 200);
+    assert.deepEqual((await response.json()).results.map(row => row.SupplierQuotation), [number]);
+    assert.equal((await fetch(supplierDetail, { headers: supplierHeaders })).status, 200);
+    for (const forbidden of ['8000000098', '8000000099']) {
+      const foreign = `${api}/rfq/quotations/${forbidden}?mode=revise`;
+      assert.equal((await fetch(foreign, { headers: supplierHeaders })).status, 404);
+      assert.equal((await fetch(foreign, { method: 'PATCH', headers: supplierHeaders, body: '{}' })).status, 404);
+    }
+  }
+  const revised = await fetch(supplierView ? supplierDetail : detail, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json', ...(supplierView ? supplierHeaders : {}) },
+    body: JSON.stringify({ PaymentTerms: '0001', PFCharges: '12.125', Insurance: '', Items: [{ SupplierQuotationItem: '30', NetPriceAmount: '15.250' }] })
   });
   const revisedResult = await revised.json();
   assert.equal(revised.status, 200, JSON.stringify(revisedResult));
@@ -744,7 +861,12 @@ async function verifyQuotationFlow(t, supplierView) {
   assert.equal(children[2].ItemRemarks, 'Keep dry');
   const reloaded = await fetch(detail).then(response => response.json());
   assert.equal(reloaded.header.PaymentTerms, '0001');
+  assert.equal(reloaded.header.PFCharges, '12.125');
+  assert.equal(reloaded.header.InstallationSoftwareCharges, '25.000');
+  assert.equal(reloaded.header.Freight, '3.250');
+  assert.equal(reloaded.header.Insurance, null);
   assert.equal(reloaded.items[0].NetPriceAmount, '15.250');
+  assert.equal(reloaded.items[0].CboDeliveryDate, '/Date(1798675200000)/');
   assert.equal(calls.filter(call => call === 'create').length, 1);
   assert.equal(calls.filter(call => call === 'submit').length, 1);
 }

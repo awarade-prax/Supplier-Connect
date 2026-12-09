@@ -46,6 +46,7 @@ The service root defaults to the same host as `SAP_ODATA_SERVICE_ROOT`. Set `SAP
 - The RFQ Inbox uses the header set with server-side filters and paging. Opening an RFQ reads its header, item rows, and bidder rows.
 - `RFQ_Bidder` includes `Email` (`Edm.String`, maximum 241 characters); the RFQ detail page displays it and invitation sends use it for bidders without an onboarding CBO record. Bidders linked to Supplier Registration use their onboarding email and access token. Other bidders receive a unique RFQ-scoped token saved with their email in the RFQ portal CBO.
 - Before sending, the portal creates or reuses the `YY1_RFQ_PORTAL` header by `RFQNumber`. A new header stores `RFQNumber`, `RFQdueDate`, and `Currency` from `RFQ_Header`. Each bidder has a `to_ItemNode` row with `RFQNumber`, `Supplier`, `SupplierName`, `SupplierEmail`, and `AccessToken`. `SupplierEmail` supports up to 100 characters in the supplied CBO metadata; addresses longer than that are rejected rather than truncated.
+- Metadata file: `YY1_RFQ_PORTAL_CDS.metadata.xml`. The `YY1_RFQ_PORTAL` header stores Company View RFQ specifications in `Addtionalspecification` (500 characters). List and detail editors share a draft per RFQ, which is written by the invitation workflow.
 - New items start with `EmailSent = No`. After SMTP accepts an invitation, the portal updates that bidder's item to `EmailSent = Yes`, with `LastEmailSentOnDate` and `LastEmailSentatTime`. The Company view asks for confirmation when selected RFQs already have a CBO header. Retries and resends reuse the existing supplier item and its generated token.
 - The RFQ Inbox shows the most recent send recorded on a supplier item for each RFQ. RFQs without a sent item show `No` with a blank date and time.
 - The service root defaults to the same SAP host as `SAP_ODATA_SERVICE_ROOT`. Configure `SAP_RFQ_ODATA_SERVICE_ROOT` in `.env` or the Cloud Foundry app environment when it differs.
@@ -60,9 +61,17 @@ The service root defaults to the same host as `SAP_ODATA_SERVICE_ROOT`. Set `SAP
 
 - Metadata file: `API_QTN_PROCESS_SRV.metadata.xml` (copied from the supplied `API_QTN_PROCESS_SRV.xml`). Service root environment variable: `SAP_QTN_PROCESS_SERVICE_ROOT`; it defaults to `/sap/opu/odata/sap/API_QTN_PROCESS_SRV` on the configured SAP tenant.
 - The portal validates the RFQ assignment against `RFQ_Bidder` and the access token against the RFQ CBO or Supplier Onboarding CBO.
-- First save calls `POST CreateFromRFQ` with `QuotationSubmissionDate`, `Supplier`, and `RequestForQuotation`, then patches matching `A_SupplierQuotationItem` entries using the returned `SupplierQuotation` number. The submission date is an explicit supplier input and must be earlier than the RFQ deadline. Price maps to `NetPriceAmount` with `NetPriceQuantity = 1`; quoted quantity and delivery date map to `ScheduleLineOrderQuantity` and `ScheduleLineDeliveryDate`.
-- Header payment terms, Incoterms, transfer location, and quotation validity map to the matching standard quotation properties. Submitting calls the metadata-defined `SubmitForApproval` function import. A draft quotation number is returned to the browser and reused for later edits; the server verifies that it belongs to the invited supplier and RFQ.
-- The supplied standard API metadata has no fields for header remarks or item special conditions. The portal reports these as unsaved warnings rather than writing the values to the RFQ CBO.
+- First save calls `POST CreateFromRFQ` with `QuotationSubmissionDate`, `Supplier`, and `RequestForQuotation`, then patches matching `A_SupplierQuotationItem` entries using the returned `SupplierQuotation` number. The submission date is an explicit supplier input and must be earlier than the RFQ deadline. Price maps to `NetPriceAmount` with `NetPriceQuantity = 1`; quoted quantity maps to `ScheduleLineOrderQuantity`. The expected delivery date is stored in the quotation CBO item because the standard quotation API treats its delivery date as read-only.
+- Header payment terms, Incoterms, transfer location, and quotation validity map to the matching standard quotation properties. Submitting calls the `Submit` function import. A draft quotation number is returned to the browser and reused for later edits; the server verifies that it belongs to the invited supplier and RFQ.
+## Supplier View submitted quotation revisions
+
+Supplier View uses the same submitted quotation source as Company View by default. To use the `Z_SUPPLIER_QTN_OPEN` entity set for Supplier View, set `SAP_SUBMITTED_QUOTATION_ODATA_SERVICE_ROOT` to the SAP service root exposing it. The server filters by the supplier resolved from the invitation token and verifies the quotation before opening or applying a revision. Revision saves use the existing standard quotation and CBO workflow. Supplier drafts can still be opened from the link shown after saving a draft.
+
+## Quotation portal CBO
+
+- Metadata file: `YY1_QUOTATIONPORTAL_CDS.xml`. Set `SAP_QUOTATION_CBO_SERVICE_ROOT` if the service root differs from `/sap/opu/odata/sap/YY1_QUOTATIONPORTAL_CDS` on the configured SAP tenant.
+- Company View and Supplier View synchronize saved SAP quotations to `YY1_QUOTATIONPORTAL` with item records under `to_QuotationItem`. Header remarks and item special conditions are stored as `HeaderRemarks` and `ItemRemarks` in the quotation CBO.
+- Supplier drafts reuse their SAP quotation number and CBO version when saved again or submitted. The portal marks the CBO version as latest after saving its header and items.
 
 ## Open purchase orders (OData V4)
 
