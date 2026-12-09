@@ -112,7 +112,7 @@
     Portal.$('#page-title').textContent = title;
     Portal.$('#page-subtitle').textContent = revisionNumber ? `Supplier quotation ${revisionNumber}` : 'Prepare your supplier quotation';
     Portal.$('#view-label').textContent = company ? 'COMPANY RFQ DETAILS' : 'SUPPLIER RFQ DETAILS';
-    content.innerHTML=`<div class="rfq-toolbar"><button type="button" class="button-secondary" data-q-back>‹ &nbsp;Return</button></div><p class="rfq-message" data-q-message role="status" aria-live="polite"></p><form class="card rfq-card rfq-quote-form" data-q-form data-warn-unsaved hidden><div class="rfq-quote-grid"><label>RFQ Number<input class="form-control" name="RFQNumber" value="${esc(initialNo)}" readonly></label><label>RFQ Status<input class="form-control" name="RFQStatus" readonly></label><label>Supplier${company && !revisionNumber ? '<select class="form-control" name="Supplier" required disabled><option value="">Loading suppliers?</option></select>' : '<input class="form-control" name="SupplierName" readonly>'}</label><label>RFQ Due Date<input class="form-control" name="RFQdueDate" type="date" readonly></label><label>Quotation Submission Date<input class="form-control" name="QuotationSubmissionDate" type="date" required></label><label>Currency<input class="form-control" name="Currency" maxlength="5" readonly></label><label>Payment Terms<input class="form-control" name="PaymentTerms" maxlength="4"></label><label>Supply From Location<input class="form-control" name="SupplyLocation" maxlength="28"></label><label>Quotation Valid Till<input class="form-control" name="QuotationValidTill" type="date"></label><label>Freight / Incoterms<input class="form-control" name="FreightIncoterms" maxlength="3"></label>${chargeFields()}<label class="wide">Header Remarks<textarea class="form-control" name="HeaderRemarks" maxlength="500" rows="2"></textarea></label></div><h2>Quotation Items</h2><div class="rfq-table-wrap"><table class="table rfq-table rfq-quote-items"><thead><tr><th>Item</th><th>Description</th><th>Requested Qty</th><th>Quoted Qty</th><th>Price</th><th>Expected Delivery</th><th>Special Conditions</th></tr></thead><tbody data-q-items><tr><td colspan="7" class="rfq-empty">Select an RFQ.</td></tr></tbody></table></div><p class="rfq-message" data-q-status role="status" aria-live="polite"></p><div class="rfq-quote-actions"><button type="button" class="button-secondary" data-q-draft>Save Draft</button><button type="submit" class="button-primary">Submit Quotation</button></div></form>`;
+    content.innerHTML=`<div class="rfq-toolbar${revisionNumber ? ' quotation-revision-toolbar' : ''}"><button type="button" class="button-secondary" data-q-back>‹ &nbsp;Return</button>${revisionNumber ? '<span class="quotation-version">Current Version <strong data-q-version></strong></span>' : ''}</div><p class="rfq-message" data-q-message role="status" aria-live="polite"></p><form class="card rfq-card rfq-quote-form" data-q-form data-warn-unsaved hidden><div class="rfq-quote-grid"><label>RFQ Number<input class="form-control" name="RFQNumber" value="${esc(initialNo)}" readonly></label><label>RFQ Status<input class="form-control" name="RFQStatus" readonly></label><label>Supplier${company && !revisionNumber ? '<select class="form-control" name="Supplier" required disabled><option value="">Loading suppliers?</option></select>' : '<input class="form-control" name="SupplierName" readonly>'}</label><label>RFQ Due Date<input class="form-control" name="RFQdueDate" type="date" readonly></label><label>Quotation Submission Date<input class="form-control" name="QuotationSubmissionDate" type="date" required></label><label>Currency<input class="form-control" name="Currency" maxlength="5" readonly></label><label>Payment Terms<input class="form-control" name="PaymentTerms" maxlength="4"></label><label>Supply From Location<input class="form-control" name="SupplyLocation" maxlength="28"></label><label>Quotation Valid Till<input class="form-control" name="QuotationValidTill" type="date"></label><label>Freight / Incoterms<input class="form-control" name="FreightIncoterms" maxlength="3"></label>${chargeFields()}<label class="wide">Header Remarks<textarea class="form-control" name="HeaderRemarks" maxlength="500" rows="2"></textarea></label></div><h2>Quotation Items</h2><div class="rfq-table-wrap"><table class="table rfq-table rfq-quote-items"><thead><tr><th>Item</th><th>Description</th><th>Requested Qty</th><th>Quoted Qty</th><th>Price</th><th>Expected Delivery</th><th>Special Conditions</th></tr></thead><tbody data-q-items><tr><td colspan="7" class="rfq-empty">Select an RFQ.</td></tr></tbody></table></div><p class="rfq-message" data-q-status role="status" aria-live="polite"></p><div class="rfq-quote-actions"><button type="button" class="button-secondary" data-q-draft>Save Draft</button><button type="submit" class="button-primary">Submit Quotation</button></div></form>`;
     const form = content.querySelector('[data-q-form]');
     const supplierSelect = form.elements.namedItem('Supplier');
     const message = content.querySelector('[data-q-message]');
@@ -145,6 +145,7 @@
     }
 
     function showSaved({ header, items }) {
+      content.querySelector('[data-q-version]').textContent = header.VersionNo ?? '—';
       form.elements.SupplierName.value = header.Supplier;
       form.elements.RFQdueDate.value = date(header.QuotationLatestSubmissionDate);
       form.elements.QuotationSubmissionDate.value = date(header.QuotationSubmissionDate);
@@ -249,6 +250,20 @@
         status.textContent = `Quotation ${result.supplierQuotation} ${result.status === '01' ? 'saved In Preparation' : tracking.statusText(result.status)}.`;
         if (!revisionNumber && result.status === '01') status.append(' ', reviseLink(result.supplierQuotation));
         if (result.warnings?.length) status.append(' ', result.warnings.join(' '));
+        if (revisionNumber) {
+          content.querySelector('[data-q-version]').textContent = result.cbo?.versionNo ?? '—';
+          if (result.status === '01') {
+            try {
+              const saved = await tracking.fetchData(revisionNumber, { mode: 'draft' });
+              if (form.isConnected) {
+                showSaved(saved);
+                Portal.markFormClean(form);
+              }
+            } catch (error) {
+              if (form.isConnected) status.append(` Could not reload the saved draft: ${error.message}`);
+            }
+          }
+        }
       } catch (error) {
         status.textContent = `Could not save quotation: ${error.message}`;
         await Portal.showActionResult('Quotation save failed', error.message);

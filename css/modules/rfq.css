@@ -138,3 +138,26 @@ body[data-module='rfq'] .tile-icon{background:rgba(18,60,97,.08);color:#123c61}
 
 .rfq-specification-field{display:block;width:100%;min-width:155px;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;border:1px solid #cbd8e5;border-radius:4px;padding:5px 8px;background:#fff;color:#123c61}
 .rfq-specification-field:hover{background:#eff4f9}
+
+.quotation-revision-toolbar{flex-direction:row;align-items:center;margin-bottom:6px}
+[data-revision-message]:empty,.quotation-revision-toolbar + [data-q-message]:empty{display:none}
+.quotation-version{display:inline-flex;align-items:center;gap:6px;border-radius:6px;padding:4px 9px;background:#e5effa;color:#17466b;font-size:12px;font-weight:600}
+.quotation-version[hidden]{display:none}
+.quotation-version strong{font-variant-numeric:tabular-nums}
+.rfq-meta-grid.quotation-revision-summary{grid-template-columns:repeat(auto-fit,minmax(min(100%,135px),1fr));margin-bottom:14px;padding-bottom:11px;border-bottom:1px solid #e5ebf1}
+.quotation-status{margin-left:0}
+.quotation-status--draft{background:#fff1c2;color:#795400}
+.quotation-status--submitted{background:#dcecff;color:#17466b}
+.quotation-status--rejected{background:#fce5e3;color:#9b2922}
+.quotation-status--awarded{background:#d9f3e6;color:#216345}
+.quotation-status--unknown{background:#e9edf2;color:#43556a}
+
+.quotation-detail-tabs{display:flex;gap:4px;border-bottom:1px solid #dce4ec;margin-bottom:9px}
+.quotation-detail-tabs button{border:0;border-bottom:3px solid transparent;background:transparent;color:#31465a;padding:8px 14px;font:inherit}
+.quotation-detail-tabs button[aria-selected=true]{border-bottom-color:#123c61;color:#123c61;font-weight:650}
+.quotation-detail-tabs button:hover{background:#edf4fa}
+.quotation-history-list{min-width:480px}
+.quotation-history-notes,.quotation-history-audit{margin-top:12px}
+.quotation-history-notes strong{white-space:pre-wrap}
+.quotation-history-audit summary{cursor:pointer;color:#123c61}
+.quotation-history-audit .rfq-meta-grid{margin-top:8px}

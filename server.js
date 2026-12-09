@@ -402,6 +402,23 @@ async function readSupplierSubmittedQuotations(supplierNumber, quotationNumber) 
     row.QTNLifecycleStatus === '02');
 }
 
+async function withCurrentQuotationVersions(quotations) {
+  const versions = new Map();
+  for (let offset = 0; offset < quotations.length; offset += 30) {
+    const filter = quotations.slice(offset, offset + 30)
+      .map(row => `SupplierQuotation eq '${String(row.SupplierQuotation).replace(/'/g, "''")}'`).join(' or ');
+    const params = new URLSearchParams({
+      $filter: `(${filter}) and IsLatest eq true`,
+      $select: 'SupplierQuotation,VersionNo,IsLatest'
+    });
+    const rows = await readQuotationCollection('YY1_QUOTATIONPORTAL', params, QUOTATION_CBO_SERVICE_ROOT);
+    for (const row of rows) {
+      if (isLatestQuotationVersion(row)) versions.set(row.SupplierQuotation, row.VersionNo);
+    }
+  }
+  return quotations.map(row => ({ ...row, VersionNo: versions.get(row.SupplierQuotation) ?? null }));
+}
+
 async function reviseSubmittedQuotation(req, res, cors, quotationNumber, supplierView = false) {
   if (!SAP_USERNAME || !SAP_PASSWORD) return send(res, 503, JSON.stringify({ error: 'SAP credentials are missing.' }), undefined, cors);
   let saveKey;
@@ -420,13 +437,13 @@ async function reviseSubmittedQuotation(req, res, cors, quotationNumber, supplie
         if (!SUBMITTED_QUOTATION_SERVICE_ROOT) throw error;
         throw new Error(`Could not read Z_SUPPLIER_QTN_OPEN. Check the SAP service URL and communication user access. ${sapConnectionError(error)}`);
       }
-      if (!quotationNumber) return send(res, 200, JSON.stringify({ results }), undefined, cors);
+      if (!quotationNumber) return send(res, 200, JSON.stringify({ results: await withCurrentQuotationVersions(results) }), undefined, cors);
       [supplierQuotation] = results;
       if (!supplierQuotation) return send(res, 404, JSON.stringify({ error: 'Submitted quotation not found for this supplier.' }), undefined, cors);
     }
     if (req.method === 'GET' && !quotationNumber) {
       const results = await readQuotationHeaders('', '', '', '02');
-      return send(res, 200, JSON.stringify({ results }), undefined, cors);
+      return send(res, 200, JSON.stringify({ results: await withCurrentQuotationVersions(results) }), undefined, cors);
     }
     const root = QTN_PROCESS_SERVICE_ROOT;
     const headerPath = `A_SupplierQuotation('${quotationNumber}')`;
@@ -452,7 +469,7 @@ async function reviseSubmittedQuotation(req, res, cors, quotationNumber, supplie
       const versions = await readQuotationVersions(header.RequestForQuotation, header.Supplier);
       const current = versions.find(row => row.SupplierQuotation === quotationNumber && isLatestQuotationVersion(row));
       addQuotationCboItemDetails(items, await readQuotationCboItemDetails(current));
-      return send(res, 200, JSON.stringify({ header: { ...header, ...quotationCharges(current) }, items }), undefined, cors);
+      return send(res, 200, JSON.stringify({ header: { ...header, ...quotationCharges(current), VersionNo: current?.VersionNo ?? null }, items }), undefined, cors);
     }
 
     let body;
@@ -922,6 +939,27 @@ async function saveRfqInvitationEmailDetails({ itemUrl, headers, parentUuid, par
   await sapJson(response, 'Update RFQ invitation email details');
 }
 
+async function getQuotationHistory(res, cors, header, versionId) {
+  if (versionId && !SAP_UUID.test(versionId))
+    return send(res, 400, JSON.stringify({ error: 'Invalid quotation version ID.' }), undefined, cors);
+  const fields = { SupplierQuotation: header.SupplierQuotation, Supplier: header.Supplier, RFQNumber: header.RequestForQuotation };
+  const filter = Object.entries(fields).map(([field, value]) => `${field} eq '${String(value).replace(/'/g, "''")}'`).join(' and ');
+  const rows = await readQuotationCollection('YY1_QUOTATIONPORTAL', new URLSearchParams({ $filter: filter }),
+    QUOTATION_CBO_SERVICE_ROOT);
+  const versions = rows.filter(row => SAP_UUID.test(row.SAP_UUID || '') &&
+    Object.entries(fields).every(([field, value]) => row[field] === value))
+    .sort((first, second) => Number(second.VersionNo) - Number(first.VersionNo));
+  if (!versionId) return send(res, 200, JSON.stringify({ versions }), undefined, cors);
+
+  const version = versions.find(row => row.SAP_UUID.toLowerCase() === versionId.toLowerCase());
+  if (!version) return send(res, 404, JSON.stringify({ error: 'Quotation version not found.' }), undefined, cors);
+  const params = new URLSearchParams({ $filter: `SAP_PARENT_UUID eq guid'${version.SAP_UUID}'` });
+  const items = (await readQuotationCollection('YY1_QUOTATIONITEM_QUOTATIONPOR', params, QUOTATION_CBO_SERVICE_ROOT))
+    .filter(item => String(item.SAP_PARENT_UUID || '').toLowerCase() === version.SAP_UUID.toLowerCase())
+    .sort((first, second) => String(first.SupplierQuotationItem).localeCompare(String(second.SupplierQuotationItem), undefined, { numeric: true }));
+  return send(res, 200, JSON.stringify({ header: version, items }), undefined, cors);
+}
+
 async function getQuotationTracking(req, res, cors, quotationNumber, options, company = false) {
   const token = String(req.headers['x-supplier-access-token'] || '').trim();
   if (!company && !token) return send(res, 401, JSON.stringify({ error: 'A supplier invitation token is required.' }), undefined, cors);
@@ -941,6 +979,8 @@ async function getQuotationTracking(req, res, cors, quotationNumber, options, co
     if (quotationNumber) {
       const header = quotationHeaders.find(row => String(row.SupplierQuotation || '') === quotationNumber);
       if (!header) return send(res, 404, JSON.stringify({ error: 'The quotation was not found for this supplier.' }), undefined, cors);
+      if (options.get('mode') === 'history')
+        return await getQuotationHistory(res, cors, header, options.get('version'));
       if (revision && header.QTNLifecycleStatus !== '01')
         return send(res, 409, JSON.stringify({ error: 'Only quotations In Preparation can be revised.' }), undefined, cors);
       const params = new URLSearchParams({ $filter: `SupplierQuotation eq '${quotationNumber}'`, $select: itemFields });
@@ -951,6 +991,7 @@ async function getQuotationTracking(req, res, cors, quotationNumber, options, co
         const draft = latestQuotationCboVersion(versions, quotationNumber);
         if (SAP_UUID.test(draft?.SAP_UUID || '')) {
           Object.assign(header, quotationCharges(draft));
+          header.VersionNo = draft.VersionNo ?? null;
           header.HeaderRemarks = draft.HeaderRemarks || '';
           addQuotationCboItemDetails(quotationItems, await readQuotationCboItemDetails(draft));
         }

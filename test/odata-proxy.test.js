@@ -586,6 +586,7 @@ test('Supplier drafts reuse the SAP quotation and CBO version across invitations
   assert.equal(editable.items[0].ItemRemarks, 'Keep dry');
   assert.equal(editable.header.HeaderRemarks, 'Draft note');
   assert.equal(editable.header.PFCharges, '10.125');
+  assert.equal(editable.header.VersionNo, '001');
   assert.equal((await save({ SupplierQuotation: foreign.SupplierQuotation })).status, 403);
 
   const submission = { SupplierQuotation: number, Status: '02', HeaderRemarks: 'Final note', Freight: '2.500',
@@ -861,6 +862,24 @@ async function verifyQuotationFlow(t, supplierView) {
   assert.equal(children[2].ItemRemarks, 'Keep dry');
   const reloaded = await fetch(detail).then(response => response.json());
   assert.equal(reloaded.header.PaymentTerms, '0001');
+  assert.equal(reloaded.header.VersionNo, '002');
+  const historyUrl = supplierView
+    ? `${api}/rfq/quotations/${number}?mode=history`
+    : `${base}/${number}?mode=history`;
+  const historyOptions = supplierView ? { headers: supplierHeaders } : {};
+  const historyResponse = await fetch(historyUrl, historyOptions);
+  assert.equal(historyResponse.status, 200);
+  const { versions } = await historyResponse.json();
+  assert.deepEqual(versions.map(version => version.VersionNo), ['002', '001']);
+  for (const [index, version] of versions.entries()) {
+    const snapshot = await fetch(`${historyUrl}&version=${version.SAP_UUID}`, historyOptions);
+    assert.equal(snapshot.status, 200);
+    const saved = await snapshot.json();
+    assert.equal(saved.header.VersionNo, version.VersionNo);
+    assert.equal(saved.items[0].NetPriceAmount, index === 0 ? '15.250' : '12.50');
+  }
+  const mismatched = await fetch(`${historyUrl}&version=99999999-9999-9999-9999-999999999999`, historyOptions);
+  assert.equal(mismatched.status, 404);
   assert.equal(reloaded.header.PFCharges, '12.125');
   assert.equal(reloaded.header.InstallationSoftwareCharges, '25.000');
   assert.equal(reloaded.header.Freight, '3.250');

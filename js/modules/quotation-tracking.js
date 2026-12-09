@@ -10,6 +10,10 @@
     return Number.isNaN(date.getTime()) ? String(value) : new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' }).format(date);
   };
   const statusText = code => ({ '01': 'In Preparation', '02': 'Submitted', '03': 'Rejected / Not Awarded', '04': 'Accepted / Awarded' })[String(code || '')] || String(code || 'Unknown');
+  function statusBadge(code) {
+    const color = { '01': 'draft', '02': 'submitted', '03': 'rejected', '04': 'awarded' }[String(code)] || 'unknown';
+    return `<span class="rfq-state quotation-status quotation-status--${color}">${esc(statusText(code))}</span>`;
+  }
   const value = item => item === null || item === undefined || item === '' ? '—' : String(item);
   async function fetchData(number = '', options = {}, company = false) {
     const token = new URLSearchParams(location.search).get('token') || '';
@@ -26,9 +30,10 @@
   async function renderSubmittedRevision(content, number, showList, showError, company) {
     Portal.$('#page-title').textContent = 'Revise Quotation';
     Portal.$('#page-subtitle').textContent = `Supplier quotation ${number}`;
-    content.innerHTML = '<div class="rfq-toolbar"><button type="button" class="button-secondary" data-revision-back>Back to Quotations</button></div><p class="rfq-message" data-revision-message role="status">Loading quotation details…</p><section data-revision-detail></section>';
+    content.innerHTML = '<div class="rfq-toolbar quotation-revision-toolbar"><button type="button" class="button-secondary" data-revision-back>Back to Quotations</button><span class="quotation-version" data-revision-version hidden>Current Version <strong></strong></span></div><p class="rfq-message" data-revision-message role="status">Loading quotation details…</p><section data-revision-detail></section>';
     const back = content.querySelector('[data-revision-back]');
     back.addEventListener('click', showList);
+    const versionBadge = content.querySelector('[data-revision-version]');
     const message = content.querySelector('[data-revision-message]');
     const detail = content.querySelector('[data-revision-detail]');
     const dateInput = raw => {
@@ -42,8 +47,10 @@
     try {
       const { header, items } = await fetchData(number, { mode: 'revise' }, company);
       if (!detail.isConnected) return;
+      versionBadge.querySelector('strong').textContent = value(header.VersionNo);
+      versionBadge.hidden = false;
       detail.innerHTML = `<form class="card rfq-card rfq-quote-form" data-warn-unsaved>
-        <div class="rfq-meta-grid">
+        <div class="rfq-meta-grid quotation-revision-summary">
           <div><span>Quotation</span><strong>${esc(header.SupplierQuotation)}</strong></div>
           <div><span>RFQ</span><strong>${esc(header.RequestForQuotation)}</strong></div>
           <div><span>Supplier</span><strong>${esc(header.Supplier)}</strong></div>
@@ -112,8 +119,8 @@
           const version = result.cbo?.versionNo;
           await Portal.showActionResult('Quotation revised',
             `Quotation ${result.supplierQuotation || number} was saved in SAP${version ? ` and recorded as version ${version}` : ''}.`,
-            { button: 'Back to Quotations' });
-          if (form.isConnected) showList();
+            { button: 'OK' });
+          if (form.isConnected) await renderSubmittedRevision(content, number, showList, showError, company);
         } catch (error) {
           if (form.isConnected) showError(message, error);
           await Portal.showActionResult('Quotation revision failed', error.message);
@@ -127,6 +134,120 @@
       if (detail.isConnected) showError(message, error);
     }
   }
+  function historyFields(fields) {
+    return `<div class="rfq-meta-grid">${fields.map(([label, content]) =>
+      `<div><span>${esc(label)}</span><strong>${esc(value(content))}</strong></div>`).join('')}</div>`;
+  }
+
+  function renderVersionSnapshot(header, items) {
+    const metadata = [
+      ['Quotation', header.SupplierQuotation], ['RFQ', header.RFQNumber], ['Supplier', header.Supplier],
+      ['Status', statusText(header.QuotationStatus)], ['Currency', header.DocumentCurrency],
+      ['Submission Date', dateValue(header.QuotationSubmissionDate)], ['Valid Until', dateValue(header.BindingPeriodValidityEndDate)],
+      ['Payment Terms', header.PaymentTerms], ['Incoterms', header.IncotermsClassification], ['Incoterms Location', header.IncotermsLocation1],
+      ['P&F Charges', header.PFCharges], ['Installation Software Charges', header.InstallationSoftwareCharges],
+      ['Freight', header.Freight], ['Insurance', header.Insurance], ['Description', header.SAP_Description]
+    ];
+    const audit = [
+      ['Created', dateValue(header.SAP_CreatedDateTime)], ['Created By', header.SAP_CreatedByUser_Text || header.SAP_CreatedByUser],
+      ['Last Changed', dateValue(header.SAP_LastChangedDateTime)], ['Last Changed By', header.SAP_LastChangedByUser_Text || header.SAP_LastChangedByUser],
+      ['CBO Lifecycle Status', header.SAP_LifecycleStatus_Text || header.SAP_LifecycleStatus], ['CBO Record ID', header.SAP_UUID]
+    ];
+    const columns = [
+      ['Item', 'SupplierQuotationItem'], ['RFQ Item', 'RequestForQuotationItem'], ['Description', 'PurchasingDocumentItemText'],
+      ['Material', 'Material'], ['Plant', 'Plant'], ['Quoted Qty', 'ScheduleLineOrderQuantity'], ['Unit', 'OrderQuantityUnit'],
+      ['Price', 'NetPriceAmount'], ['Price Unit', 'NetPriceQuantity'], ['Currency', 'DocumentCurrency'],
+      ['Delivery Date', 'ScheduleLineDeliveryDate', dateValue], ['Item Remarks', 'ItemRemarks'],
+      ['CBO Status', 'SAP_LifecycleStatus_Text'], ['CBO Item ID', 'SAP_UUID']
+    ];
+    return `<section class="card rfq-card">
+      <div class="rfq-card-heading"><h2>Version ${esc(value(header.VersionNo))}</h2>${isCurrentVersion(header) ? '<span class="quotation-version">Current version</span>' : ''}</div>
+      ${historyFields(metadata)}
+      <div class="quotation-history-notes">${historyFields([['Header Remarks', header.HeaderRemarks], ['Posting Message', header.PostingMessage]])}</div>
+      <details class="quotation-history-audit"><summary>Record information</summary>${historyFields(audit)}</details>
+      </section><section class="card rfq-card"><div class="rfq-card-heading"><h2>Quotation Items</h2><span>${items.length} item${items.length === 1 ? '' : 's'}</span></div>
+      <div class="rfq-table-wrap"><table class="table rfq-table quotation-items-table"><thead><tr>${columns.map(([label]) => `<th>${esc(label)}</th>`).join('')}</tr></thead>
+      <tbody>${items.length ? items.map(item => `<tr>${columns.map(([, field, format = value]) => `<td>${esc(format(item[field]))}</td>`).join('')}</tr>`).join('') :
+        `<tr><td colspan="${columns.length}" class="rfq-empty">No items were saved for this version.</td></tr>`}</tbody></table></div></section>`;
+  }
+
+  function isCurrentVersion(header) {
+    return header.IsLatest === true || header.IsLatest === 'true';
+  }
+
+  function bindQuotationDetailTabs(container, number, company) {
+    const tabs = [...container.querySelectorAll('[role="tab"]')];
+    const [general, history] = tabs.map(tab => container.querySelector('#' + tab.getAttribute('aria-controls')));
+    let versions;
+    let loading = false;
+
+    function showVersions() {
+      history.innerHTML = `<section class="card rfq-card"><h2>Version History</h2>
+        <div class="rfq-table-wrap"><table class="table rfq-table quotation-history-list"><thead><tr><th>Version</th><th>Status</th><th>Saved On</th><th>Saved By</th><th></th></tr></thead>
+        <tbody>${versions.length ? versions.map(version => `<tr><td><strong>${esc(value(version.VersionNo))}</strong> ${isCurrentVersion(version) ? '<span class="quotation-version">Current</span>' : ''}</td>
+          <td>${statusBadge(version.QuotationStatus)}</td><td>${esc(dateValue(version.SAP_CreatedDateTime))}</td>
+          <td>${esc(value(version.SAP_CreatedByUser_Text || version.SAP_CreatedByUser))}</td>
+          <td><button type="button" class="button-secondary" data-open-version="${esc(version.SAP_UUID)}" aria-label="Open version ${esc(version.VersionNo)}">Open</button></td></tr>`).join('') :
+          '<tr><td colspan="5" class="rfq-empty">No versions have been saved for this quotation.</td></tr>'}</tbody></table></div></section>`;
+      for (const button of history.querySelectorAll('[data-open-version]')) {
+        button.addEventListener('click', async () => {
+          const id = button.dataset.openVersion;
+          history.innerHTML = '<div class="rfq-toolbar"><button type="button" class="button-secondary" data-history-back>Back to Versions</button></div><p class="rfq-message" role="status">Loading version...</p><div data-version-snapshot></div>';
+          const back = history.querySelector('[data-history-back]');
+          const message = history.querySelector('[role="status"]');
+          back.addEventListener('click', () => {
+            showVersions();
+            history.querySelector(`[data-open-version="${id}"]`)?.focus();
+          });
+          back.focus();
+          try {
+            const { header, items } = await fetchData(number, { mode: 'history', version: id }, company);
+            if (!message.isConnected) return;
+            history.querySelector('[data-version-snapshot]').innerHTML = renderVersionSnapshot(header, items);
+            message.hidden = true;
+          } catch (error) {
+            if (message.isConnected) message.textContent = error.message;
+          }
+        });
+      }
+    }
+
+    async function loadHistory() {
+      if (versions || loading) return;
+      loading = true;
+      history.textContent = 'Loading version history...';
+      try {
+        ({ versions } = await fetchData(number, { mode: 'history' }, company));
+        if (history.isConnected) showVersions();
+      } catch (error) {
+        if (history.isConnected) history.textContent = error.message;
+      } finally {
+        loading = false;
+      }
+    }
+
+    function select(index) {
+      tabs.forEach((tab, position) => {
+        tab.setAttribute('aria-selected', String(position === index));
+        tab.tabIndex = position === index ? 0 : -1;
+      });
+      general.hidden = index !== 0;
+      history.hidden = index !== 1;
+      if (index === 1) loadHistory();
+    }
+    tabs.forEach((tab, index) => {
+      tab.addEventListener('click', () => select(index));
+      tab.addEventListener('keydown', event => {
+        if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+        event.preventDefault();
+        const next = event.key === 'Home' ? 0 : event.key === 'End' ? 1 : 1 - index;
+        select(next);
+        tabs[next].focus();
+      });
+    });
+    return general;
+  }
+
   function render(content, back, quotationNumber = '', revision = false, company = false, filters = {}) {
     function showError(message, error) {
       if (!message) return;
@@ -147,14 +268,20 @@
     if (quotationNumber) {
       Portal.$('#page-title').textContent = 'Quotation Details';
       Portal.$('#page-subtitle').textContent = `Supplier quotation ${quotationNumber}`;
-      content.innerHTML = `<div class="rfq-toolbar"><button type="button" class="button-secondary" data-quotation-back>‹ &nbsp;Back to Quotations</button></div><p class="rfq-message" data-quotation-message role="status" aria-live="polite">Loading quotation details…</p><div data-quotation-detail></div>`;
+      content.innerHTML = `<div class="rfq-toolbar"><button type="button" class="button-secondary" data-quotation-back>Back to Quotations</button></div>
+        <div class="quotation-detail-tabs" role="tablist" aria-label="Quotation details">
+          <button type="button" id="quotation-general-tab" role="tab" aria-controls="quotation-general" aria-selected="true">General Information</button>
+          <button type="button" id="quotation-history-tab" role="tab" aria-controls="quotation-history" aria-selected="false" tabindex="-1">Version History</button>
+        </div>
+        <div id="quotation-general" role="tabpanel" aria-labelledby="quotation-general-tab">
+          <p class="rfq-message" role="status">Loading quotation details...</p></div>
+        <div id="quotation-history" role="tabpanel" aria-labelledby="quotation-history-tab" hidden></div>`;
       content.querySelector('[data-quotation-back]').addEventListener('click', back);
+      const detail = bindQuotationDetailTabs(content, quotationNumber, company);
       fetchData(quotationNumber, {}, company).then(({ header, items }) => {
-        const detail = content.querySelector('[data-quotation-detail]');
-        if (!detail) return;
-        detail.innerHTML = `<section class="card rfq-card"><div class="rfq-detail-heading"><div><h2>Quotation ${esc(value(header.SupplierQuotation))}</h2><p>Request for Quotation ${esc(value(header.RequestForQuotation))}</p></div><span class="rfq-state">${esc(statusText(header.QTNLifecycleStatus))}</span></div><div class="rfq-meta-grid">${company ? `<div><span>Supplier</span><strong>${esc(value(header.Supplier))}</strong></div>` : ''}<div><span>Quotation Number</span><strong>${esc(value(header.SupplierQuotation))}</strong></div><div><span>Status</span><strong>${esc(statusText(header.QTNLifecycleStatus))} (${esc(value(header.QTNLifecycleStatus))})</strong></div><div><span>Currency</span><strong>${esc(value(header.DocumentCurrency))}</strong></div><div><span>Created</span><strong>${esc(dateValue(header.CreationDate))}</strong></div><div><span>Submission Date</span><strong>${esc(dateValue(header.QuotationSubmissionDate))}</strong></div><div><span>Latest Submission Date</span><strong>${esc(dateValue(header.QuotationLatestSubmissionDate))}</strong></div><div><span>Valid Until</span><strong>${esc(dateValue(header.BindingPeriodValidityEndDate))}</strong></div></div></section><section class="card rfq-card"><div class="rfq-card-heading"><h2>Quotation Items</h2><span>${items.length} item${items.length === 1 ? '' : 's'}</span></div>${renderItems(items)}</section>`;
-        content.querySelector('[data-quotation-message]').textContent = '';
-      }).catch(error => { const message = content.querySelector('[data-quotation-message]'); showError(message, error); });
+        if (!detail.isConnected) return;
+        detail.innerHTML = `<section class="card rfq-card"><div class="rfq-detail-heading"><div><h2>Quotation ${esc(value(header.SupplierQuotation))}</h2><p>Request for Quotation ${esc(value(header.RequestForQuotation))}</p></div>${statusBadge(header.QTNLifecycleStatus)}</div><div class="rfq-meta-grid">${company ? `<div><span>Supplier</span><strong>${esc(value(header.Supplier))}</strong></div>` : ''}<div><span>Quotation Number</span><strong>${esc(value(header.SupplierQuotation))}</strong></div><div><span>Status</span><strong>${esc(statusText(header.QTNLifecycleStatus))} (${esc(value(header.QTNLifecycleStatus))})</strong></div><div><span>Currency</span><strong>${esc(value(header.DocumentCurrency))}</strong></div><div><span>Created</span><strong>${esc(dateValue(header.CreationDate))}</strong></div><div><span>Submission Date</span><strong>${esc(dateValue(header.QuotationSubmissionDate))}</strong></div><div><span>Latest Submission Date</span><strong>${esc(dateValue(header.QuotationLatestSubmissionDate))}</strong></div><div><span>Valid Until</span><strong>${esc(dateValue(header.BindingPeriodValidityEndDate))}</strong></div></div></section><section class="card rfq-card"><div class="rfq-card-heading"><h2>Quotation Items</h2><span>${items.length} item${items.length === 1 ? '' : 's'}</span></div>${renderItems(items)}</section>`;
+      }).catch(error => { if (detail.isConnected) showError(detail.querySelector('[role="status"]'), error); });
       return;
     }
     Portal.$('#page-title').textContent = title;
@@ -169,7 +296,7 @@
       ['submissionFrom', 'Submission from', 'type="date"'],
       ['submissionTo', 'Submission to', 'type="date"']
     ];
-    content.innerHTML = `<div class="rfq-toolbar"><button type="button" class="button-secondary" data-quotation-back>‹ &nbsp;Return to RFQs & Quotes</button><button type="button" class="button-secondary" data-quotation-refresh>Refresh</button></div><section class="card rfq-card rfq-list-card"><div class="rfq-list-heading"><div><h2>${company ? 'Supplier Quotations' : 'Your Supplier Quotations'}</h2><p>${revision ? 'Open a quotation to edit it.' : 'Open a row to view SAP quotation header and item details.'}</p></div>${filterActions('quotation-list-filters')}</div>${filterForm('quotation-list-filters', fields)}<p class="rfq-message" data-quotation-message role="status" aria-live="polite">Loading quotations…</p><div class="rfq-table-wrap"><table class="table rfq-table quotation-list-table"><thead><tr><th>Quotation</th><th>RFQ</th>${company ? '<th>Supplier</th>' : ''}<th>Status</th><th>Currency</th><th>Created</th><th>Submission Date</th>${submittedRevision ? '<th>Payment Terms</th><th>Valid Until</th>' : revision ? '' : '<th>Items</th>'}<th></th></tr></thead><tbody data-quotation-rows></tbody></table></div></section>`;
+    content.innerHTML = `<div class="rfq-toolbar"><button type="button" class="button-secondary" data-quotation-back>‹ &nbsp;Return to RFQs & Quotes</button><button type="button" class="button-secondary" data-quotation-refresh>Refresh</button></div><section class="card rfq-card rfq-list-card"><div class="rfq-list-heading"><div><h2>${company ? 'Supplier Quotations' : 'Your Supplier Quotations'}</h2><p>${revision ? 'Open a quotation to edit it.' : 'Open a row to view SAP quotation header and item details.'}</p></div>${filterActions('quotation-list-filters')}</div>${filterForm('quotation-list-filters', fields)}<p class="rfq-message" data-quotation-message role="status" aria-live="polite">Loading quotations…</p><div class="rfq-table-wrap"><table class="table rfq-table quotation-list-table"><thead><tr><th>Quotation</th><th>RFQ</th>${company ? '<th>Supplier</th>' : ''}<th>Status</th><th>Currency</th><th>Created</th><th>Submission Date</th>${submittedRevision ? '<th>Current Version</th><th>Payment Terms</th><th>Valid Until</th>' : revision ? '' : '<th>Items</th>'}<th></th></tr></thead><tbody data-quotation-rows></tbody></table></div></section>`;
     content.querySelector('[data-quotation-back]').addEventListener('click', back);
     content.querySelector('[data-quotation-refresh]').addEventListener('click', showList);
     const body = content.querySelector('[data-quotation-rows]');
@@ -188,7 +315,7 @@
         const day = date.toISOString().slice(0, 10);
         return (!filters.submissionFrom || day >= filters.submissionFrom) && (!filters.submissionTo || day <= filters.submissionTo);
       });
-      body.innerHTML = results.length ? results.slice().sort((a, b) => String(b.CreationDate || '').localeCompare(String(a.CreationDate || ''))).map(header => `<tr data-quotation-row="${esc(header.SupplierQuotation)}"><td><strong>${esc(value(header.SupplierQuotation))}</strong></td><td>${esc(value(header.RequestForQuotation))}</td>${company ? `<td>${esc(value(header.Supplier))}</td>` : ''}<td><span class="rfq-state">${esc(statusText(header.QTNLifecycleStatus))}</span></td><td>${esc(value(header.DocumentCurrency))}</td><td>${esc(dateValue(header.CreationDate))}</td><td>${esc(dateValue(header.QuotationSubmissionDate))}</td>${submittedRevision ? `<td>${esc(value(header.PaymentTerms))}</td><td>${esc(dateValue(header.BindingPeriodValidityEndDate))}</td>` : revision ? '' : `<td>${header.itemCount ?? (header.items || []).length}</td>`}<td><button type="button" class="rfq-open" aria-label="Open quotation ${esc(value(header.SupplierQuotation))}">›</button></td></tr>`).join('') : `<tr><td colspan="${submittedRevision ? (company ? 10 : 9) : company ? 9 : 8}" class="rfq-empty">${Object.values(filters).some(Boolean) ? 'No quotations match these filters.' : submittedRevision ? 'No submitted quotations found.' : 'No supplier quotations found.'}</td></tr>`;
+      body.innerHTML = results.length ? results.slice().sort((a, b) => String(b.CreationDate || '').localeCompare(String(a.CreationDate || ''))).map(header => `<tr data-quotation-row="${esc(header.SupplierQuotation)}"><td><strong>${esc(value(header.SupplierQuotation))}</strong></td><td>${esc(value(header.RequestForQuotation))}</td>${company ? `<td>${esc(value(header.Supplier))}</td>` : ''}<td>${statusBadge(header.QTNLifecycleStatus)}</td><td>${esc(value(header.DocumentCurrency))}</td><td>${esc(dateValue(header.CreationDate))}</td><td>${esc(dateValue(header.QuotationSubmissionDate))}</td>${submittedRevision ? `<td>${esc(value(header.VersionNo))}</td><td>${esc(value(header.PaymentTerms))}</td><td>${esc(dateValue(header.BindingPeriodValidityEndDate))}</td>` : revision ? '' : `<td>${header.itemCount ?? (header.items || []).length}</td>`}<td><button type="button" class="rfq-open" aria-label="Open quotation ${esc(value(header.SupplierQuotation))}">›</button></td></tr>`).join('') : `<tr><td colspan="${submittedRevision ? (company ? 11 : 10) : company ? 9 : 8}" class="rfq-empty">${Object.values(filters).some(Boolean) ? 'No quotations match these filters.' : submittedRevision ? 'No submitted quotations found.' : 'No supplier quotations found.'}</td></tr>`;
       message.textContent = `${results.length} quotation${results.length === 1 ? '' : 's'} found.`;
       const open = row => { const number = row?.dataset.quotationRow; if (!number) return; Portal.setRoute('rfq', title, number); render(content, revision ? back : showList, number, revision, company, filters); };
       body.querySelectorAll('tr[data-quotation-row]').forEach(row => { row.addEventListener('click', event => { if (!event.target.closest('button,a,input,select,textarea,label')) open(row); }); row.querySelector('.rfq-open')?.addEventListener('click', () => open(row)); });
