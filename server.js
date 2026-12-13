@@ -488,13 +488,14 @@ async function reviseSubmittedQuotation(req, res, cors, quotationNumber, supplie
       || versions.find(row => row.SupplierQuotation === quotationNumber && row !== newest);
     const pending = newest?.SupplierQuotation === quotationNumber && !isLatestQuotationVersion(newest) ? newest : undefined;
     if (!pending && Number(newest?.VersionNo) >= 999) throw new Error('The quotation version limit has been reached.');
-    const hasStandardChanges = Object.keys(revision.header).length || [...revision.items.values()].some(data => Object.keys(data).length);
+    const hasStandardChanges = Object.keys(revision.header).length || [...revision.items.values()].some(data => Object.keys(data).length) || revision.itemRemarks.size;
     if (!pending && !Object.keys(charges).length && !hasStandardChanges && !revision.deliveryDates.size)
       throw Object.assign(new Error('Change a quotation field before saving.'), { statusCode: 400 });
     const remarksSource = previous || pending;
     const previousItems = await readQuotationCboItemDetails(remarksSource);
     const previousItem = item => previousItems.get(companyQuotationItemKey(item.SupplierQuotationItem));
-    const token = hasStandardChanges ? await getCsrf('A_SupplierQuotation', root) : null;
+    const hasSapChanges = Object.keys(revision.header).length || [...revision.items.values()].some(data => Object.keys(data).length);
+    const token = hasSapChanges ? await getCsrf('A_SupplierQuotation', root) : null;
     const patch = async (path, data, current, operation) => {
       if (!Object.keys(data).length) return;
       patchAttempted = true;
@@ -529,7 +530,9 @@ async function reviseSubmittedQuotation(req, res, cors, quotationNumber, supplie
       savedHeader, savedItems, versionRows, existingCbo: pending,
       headerRemarks: remarksSource?.HeaderRemarks || '',
       charges: { ...quotationCharges(remarksSource), ...quotationCharges(pending), ...charges },
-      itemRemarks: item => previousItem(item)?.ItemRemarks || '',
+      itemRemarks: item => revision.itemRemarks.has(companyQuotationItemKey(item.SupplierQuotationItem))
+        ? revision.itemRemarks.get(companyQuotationItemKey(item.SupplierQuotationItem))
+        : previousItem(item)?.ItemRemarks || '',
       deliveryDate: (item, current) => revision.deliveryDates.has(item.SupplierQuotationItem)
         ? revision.deliveryDates.get(item.SupplierQuotationItem)
         : current ? current.ScheduleLineDeliveryDate : previousItem(item)?.ScheduleLineDeliveryDate
