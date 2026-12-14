@@ -30,7 +30,7 @@
   async function renderSubmittedRevision(content, number, showList, showError, company) {
     Portal.$('#page-title').textContent = 'Revise Quotation';
     Portal.$('#page-subtitle').textContent = `Supplier quotation ${number}`;
-    content.innerHTML = '<div class="rfq-toolbar quotation-revision-toolbar"><button type="button" class="button-secondary" data-revision-back>Back to Quotations</button><span class="quotation-version" data-revision-version hidden>Current Version <strong></strong></span></div><p class="rfq-message" data-revision-message role="status">Loading quotation details…</p><section data-revision-detail></section>';
+    content.innerHTML = `<div class="rfq-toolbar quotation-revision-toolbar"><button type="button" class="button-secondary" data-revision-back>Back to Quotations</button><span class="quotation-version" data-revision-version hidden>Current Version <strong></strong></span></div><p class="rfq-message" data-revision-message role="status">Loading quotation details…</p>${window.RfqQuotation.quotationSectionTabs()}<section data-revision-detail></section>`;
     const back = content.querySelector('[data-revision-back]');
     back.addEventListener('click', showList);
     const versionBadge = content.querySelector('[data-revision-version]');
@@ -50,7 +50,7 @@
       versionBadge.querySelector('strong').textContent = value(header.VersionNo);
       versionBadge.hidden = false;
       detail.innerHTML = `<form class="card rfq-card rfq-quote-form" data-warn-unsaved>
-        <div class="rfq-meta-grid quotation-revision-summary">
+        <section id="quotation-general" class="quotation-content-section"><h2>General Information</h2><div class="rfq-meta-grid quotation-revision-summary">
           <div><span>Quotation</span><strong>${esc(header.SupplierQuotation)}</strong></div>
           <div><span>RFQ</span><strong>${esc(header.RequestForQuotation)}</strong></div>
           <div><span>Supplier</span><strong>${esc(header.Supplier)}</strong></div>
@@ -65,24 +65,112 @@
           <label>Valid Until${input('BindingPeriodValidityEndDate', 'Valid until', dateInput(header.BindingPeriodValidityEndDate), 'type="date"')}</label>
           ${window.RfqQuotation.chargeFields(header)}
         </div>
-        <h2>Quotation Items</h2>
+        </section>
+        <section id="quotation-items" class="quotation-content-section"><div class="rfq-quote-items-heading"><h2>Quotation Items</h2><div class="rfq-quote-file-actions"><button type="button" class="button-primary rfq-quote-file-button" data-revision-download title="Download item details and quotation fields as Excel"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M8 1.5v8m-3-3 3 3 3-3M2 10.5v3h12v-3"/></svg><span>Download Excel</span></button><button type="button" class="button-primary rfq-quote-file-button" data-revision-upload-trigger title="Upload a completed quotation Excel file"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M8 14.5v-8m-3 3 3-3 3 3M2 5.5v-3h12v3"/></svg><span>Upload Excel</span></button><input type="file" data-revision-upload accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden></div></div>
         <div class="rfq-table-wrap"><table class="table rfq-table rfq-quote-items">
-          <thead><tr><th>Item</th><th>Description</th><th>Quoted Qty</th><th>Net Price</th><th>Price Unit</th><th>Delivery Date</th></tr></thead>
-          <tbody>${items.length ? items.map(item => `<tr data-revision-item="${esc(item.SupplierQuotationItem)}">
+          <thead><tr><th>Item</th><th>Description</th><th>Quoted Qty</th><th>Net Price</th><th>Price Unit</th><th>Delivery Date</th><th>Special Conditions</th></tr></thead>
+          <tbody>${items.length ? items.map(item => `<tr data-revision-item="${esc(item.SupplierQuotationItem)}" data-rfq-item="${esc(item.RequestForQuotationItem || '')}">
             <td>${esc(item.SupplierQuotationItem)}</td><td>${esc(value(item.PurchasingDocumentItemText || item.Material))}</td>
             <td>${input('ScheduleLineOrderQuantity', 'Quoted quantity', item.ScheduleLineOrderQuantity, 'type="number" min="0" step="0.001"')}</td>
             <td>${input('NetPriceAmount', 'Net price', item.NetPriceAmount, 'type="number" min="0" step="0.001"')}</td>
             <td>${input('NetPriceQuantity', 'Price unit', item.NetPriceQuantity, 'type="number" min="1" step="1"')}</td>
             <td>${input('ScheduleLineDeliveryDate', 'Delivery date', dateInput(Object.hasOwn(item, 'CboDeliveryDate') ? item.CboDeliveryDate : item.ScheduleLineDeliveryDate), 'type="date"')}</td>
-          </tr>`).join('') : '<tr><td colspan="6" class="rfq-empty">No quotation items were found.</td></tr>'}</tbody>
-        </table></div>
+            <td>${input('ItemRemarks', 'Special conditions', item.ItemRemarks || '', 'maxlength="500"')}</td>
+          </tr>`).join('') : '<tr><td colspan="7" class="rfq-empty">No quotation items were found.</td></tr>'}</tbody>
+        </table></div></section>
+        ${window.RfqQuotation.attachmentSection()}
         <div class="rfq-quote-actions"><button type="submit" class="button-primary">Save</button></div>
       </form>`;
       message.textContent = '';
       const form = detail.querySelector('form');
-      const save = form.querySelector('button');
-      const fields = Array.from(form.querySelectorAll('input'));
+      window.RfqQuotation.bindQuotationSections(content);
+      window.RfqQuotation.bindAttachmentSection(form);
+      const save = form.querySelector('button[type="submit"]');
+      const fields = Array.from(form.querySelectorAll('input:not([type="file"])'));
       const initial = new Map(fields.map(field => [field, field.value]));
+      const excelColumns = [
+        ['RFQ Number', () => header.RequestForQuotation], ['Supplier Number', () => header.Supplier],
+        ['RFQ Item', (_, row) => row.dataset.rfqItem], ['Material', (_, row) => items.find(item => String(item.SupplierQuotationItem) === row.dataset.revisionItem)?.Material || ''],
+        ['Description', (_, row) => items.find(item => String(item.SupplierQuotationItem) === row.dataset.revisionItem)?.PurchasingDocumentItemText || ''],
+        ['Requested Quantity', () => ''], ['Unit of Measure', () => ''],
+        ['Quoted Quantity (editable)', (_, row) => row.querySelector('[name=ScheduleLineOrderQuantity]').value],
+        ['Price (editable)', (_, row) => row.querySelector('[name=NetPriceAmount]').value],
+        ['Price Unit (editable)', (_, row) => row.querySelector('[name=NetPriceQuantity]').value],
+        ['Expected Delivery (editable)', (_, row) => row.querySelector('[name=ScheduleLineDeliveryDate]').value],
+        ['Special Conditions (editable)', (_, row) => row.querySelector('[name=ItemRemarks]').value]
+      ];
+      const quotationRows = [...form.querySelectorAll('[data-revision-item]')];
+      detail.querySelector('[data-revision-download]').addEventListener('click', () => {
+        if (!window.ExcelJS) { window.RfqQuotation.showUploadDialog('Excel support is unavailable.').finish('Excel support is unavailable.', true); return; }
+        const workbook = new ExcelJS.Workbook();
+        const sheet = workbook.addWorksheet('Quotation Items');
+        sheet.addRow(excelColumns.map(([name]) => name));
+        quotationRows.forEach(row => sheet.addRow(excelColumns.map(([, getValue]) => getValue(null, row))));
+        sheet.views = [{ state: 'frozen', ySplit: 1 }];
+        sheet.columns.forEach((column, index) => { column.width = [20,20,16,18,38,20,18,18,16,16,20,40][index]; });
+        sheet.getRow(1).font = { bold: true, color: { argb: 'FF123C61' } };
+        sheet.getRow(1).alignment = { vertical: 'middle', wrapText: true };
+        sheet.autoFilter = { from: 'A1', to: `L${Math.max(1, quotationRows.length + 1)}` };
+        workbook.xlsx.writeBuffer().then(buffer => {
+          const url = URL.createObjectURL(new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+          const link = document.createElement('a'); link.href = url; link.download = `${header.RequestForQuotation}_${header.Supplier}.xlsx`; link.click();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }).catch(error => window.RfqQuotation.showUploadDialog(`Could not create Excel file: ${error.message}`).finish(`Could not create Excel file: ${error.message}`, true));
+      });
+      const fileInput = detail.querySelector('[data-revision-upload]');
+      detail.querySelector('[data-revision-upload-trigger]').addEventListener('click', () => fileInput.click());
+      fileInput.addEventListener('change', async () => {
+        const file = fileInput.files[0]; fileInput.value = '';
+        if (!file) return;
+        if (!window.ExcelJS) { window.RfqQuotation.showUploadDialog('Excel support is unavailable.').finish('Excel support is unavailable.', true); return; }
+        const dialog = window.RfqQuotation.showUploadDialog();
+        try {
+          const workbook = new ExcelJS.Workbook(); await workbook.xlsx.load(await file.arrayBuffer());
+          const sheet = workbook.getWorksheet('Quotation Items') || workbook.worksheets[0];
+          if (!sheet) throw new Error('The workbook has no worksheet.');
+          const headers = new Map();
+          sheet.getRow(1).eachCell((cell, column) => headers.set(String(cell.text || cell.value || '').trim().toLowerCase().replace(/\s*\(editable\)$/, ''), column));
+          const column = name => headers.get(name);
+          const rfqColumn = column('rfq number'), supplierColumn = column('supplier number'), itemColumn = column('rfq item');
+          if (!rfqColumn || !supplierColumn || !itemColumn) throw new Error('The workbook is missing its RFQ Number, Supplier Number, or RFQ Item column. Download a fresh template.');
+          const fileRfq = String(sheet.getRow(2).getCell(rfqColumn).value ?? '').trim();
+          const fileSupplier = String(sheet.getRow(2).getCell(supplierColumn).value ?? '').trim();
+          if (fileRfq !== String(header.RequestForQuotation).trim()) throw new Error(`RFQ Number mismatch. This page is for RFQ ${header.RequestForQuotation}, but the workbook is for ${fileRfq || '(blank)'}.`);
+          if (fileSupplier !== String(header.Supplier).trim()) throw new Error(`Supplier Number mismatch. This page is for supplier ${header.Supplier}, but the workbook is for ${fileSupplier || '(blank)'}.`);
+          const editable = ['quoted quantity','price','price unit','expected delivery','special conditions'];
+          const columns = Object.fromEntries(editable.map(name => [name, column(name)]));
+          const missing = editable.filter(name => !columns[name]);
+          if (missing.length) throw new Error(`Missing required columns: ${missing.join(', ')}.`);
+          const itemKey = value => String(value ?? '').trim().replace(/^0+/, '') || '0';
+          const rowsByRfqItem = new Map(quotationRows.map(row => [itemKey(row.dataset.rfqItem), row]));
+          const updates = new Map(), issues = [];
+          for (let rowNumber = 2; rowNumber <= sheet.rowCount; rowNumber++) {
+            const excelRow = sheet.getRow(rowNumber), itemNumber = excelRow.getCell(itemColumn).value;
+            if (itemNumber == null || String(itemNumber).trim() === '') continue;
+            const target = rowsByRfqItem.get(itemKey(itemNumber));
+            if (!target) { issues.push(`Row ${rowNumber}: item ${itemNumber} was not found in this quotation.`); continue; }
+            if (updates.has(target)) { issues.push(`Row ${rowNumber}: duplicate item ${itemNumber}.`); continue; }
+            const read = name => excelRow.getCell(columns[name]).value;
+            const quantity = read('quoted quantity'), price = read('price'), priceUnit = read('price unit'), dateValue = read('expected delivery'), remarks = read('special conditions');
+            const delivery = dateValue instanceof Date ? dateValue.toISOString().slice(0,10) : typeof dateValue === 'number' ? new Date(Date.UTC(1899,11,30) + dateValue * 86400000).toISOString().slice(0,10) : String(dateValue ?? '').trim();
+            if (quantity !== null && quantity !== '' && (!Number.isFinite(Number(quantity)) || Number(quantity) < 0)) { issues.push(`Row ${rowNumber}: quoted quantity must be zero or greater.`); continue; }
+            if (price !== null && price !== '' && (!Number.isFinite(Number(price)) || Number(price) < 0)) { issues.push(`Row ${rowNumber}: price must be zero or greater.`); continue; }
+            if (priceUnit !== null && priceUnit !== '' && (!Number.isInteger(Number(priceUnit)) || Number(priceUnit) < 1)) { issues.push(`Row ${rowNumber}: price unit must be a positive whole number.`); continue; }
+            if (delivery && !/^\d{4}-\d{2}-\d{2}$/.test(delivery) && !/^\d{1,2}\/\d{1,2}\/\d{4}$/.test(delivery)) { issues.push(`Row ${rowNumber}: expected delivery must be an Excel date or YYYY-MM-DD.`); continue; }
+            if (remarks != null && String(remarks).length > 500) { issues.push(`Row ${rowNumber}: special conditions exceed 500 characters.`); continue; }
+            const isoDelivery = /^\d{1,2}\/\d{1,2}\/\d{4}$/.test(delivery) ? (() => { const [month,day,year] = delivery.split('/'); return `${year}-${month.padStart(2,'0')}-${day.padStart(2,'0')}`; })() : delivery;
+            updates.set(target, { quantity, price, priceUnit, delivery: isoDelivery, remarks });
+          }
+          for (const [row, values] of updates) {
+            for (const [name, value] of [['ScheduleLineOrderQuantity',values.quantity],['NetPriceAmount',values.price],['NetPriceQuantity',values.priceUnit],['ScheduleLineDeliveryDate',values.delivery],['ItemRemarks',values.remarks]]) {
+              if (value == null) continue;
+              if (['ScheduleLineOrderQuantity','NetPriceAmount','NetPriceQuantity'].includes(name) && value === '') continue;
+              const field = row.querySelector(`[name="${name}"]`); field.value = String(value); field.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+          }
+          dialog.finish(`Imported ${updates.size} item${updates.size === 1 ? '' : 's'}.${issues.length ? ` ${issues.join(' ')} Review the listed rows before saving.` : ''}`);
+        } catch (error) { dialog.finish(`Could not import Excel file: ${error.message}`, true); }
+      });
       let saving = false;
       form.addEventListener('submit', async event => {
         event.preventDefault();
