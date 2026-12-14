@@ -63,11 +63,16 @@
 
       const allGood = !failures.length && mailSent;
       Portal.markFormClean(form);
+      await Portal.showActionResult(allGood ? 'Request submitted' : 'Request saved with follow-up items',
+        `Onboarding request ${supplierId || '(ID not returned)'} was submitted to SAP.${mailSent ? ' The invitation email was sent.' : ''}`,
+        { details: failures });
+      if (!form.isConnected) return;
       content.innerHTML = `<section class="card onboarding-result"><div class="result-icon ${allGood ? 'success' : 'warning'}">${allGood ? '✓' : '!'}</div><h2>${allGood ? 'Request submitted' : 'Request saved with follow-up items'}</h2><p>Onboarding request <strong>${Portal.escapeHtml(supplierId || '(ID not returned)')}</strong> was submitted to SAP.</p>${mailSent ? '<p>Invitation email sent to the supplier.</p>' : ''}${failures.length ? `<div class="result-notes"><strong>Follow-up:</strong><ul>${failures.map(item => `<li>${Portal.escapeHtml(item)}</li>`).join('')}</ul></div>` : ''}<button type="button" class="button-primary" data-return>Return to Supplier Registration</button></section>`;
       content.querySelector('[data-return]').addEventListener('click', back);
     } catch (error) {
       status.className = 'form-status error';
       status.textContent = `Submission failed: ${error.message}`;
+      await Portal.showActionResult('Submission failed', error.message);
       button.disabled = false;
     }
   }

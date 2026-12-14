@@ -4,10 +4,16 @@
   "private": true,
   "description": "SAP S/4HANA supplier portal and OData proxy",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "check:sap": "node scripts/check-sap.js",
+    "check:mail": "node scripts/check-mail.js",
+    "test": "node --test test/odata-proxy.test.js"
   },
   "dependencies": {
+    "@sap-cloud-sdk/connectivity": "^4.10.0",
+    "@sap-cloud-sdk/http-client": "^4.10.0",
     "dotenv": "^18.0.10",
+    "exceljs": "^4.4.0",
     "nodemailer": "^10.5.0"
   },
   "engines": {

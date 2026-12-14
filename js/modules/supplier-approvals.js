@@ -51,10 +51,10 @@
     Portal.$('#page-title').textContent='Supplier Onboardings';
     Portal.$('#page-subtitle').textContent='Supplier approval records';
     Portal.$('#view-label').textContent='SUPPLIER APPROVALS';
-    content.innerHTML=`<div class="approval-toolbar"><button type="button" class="button-secondary" data-approval-back>‹ &nbsp;Return to Supplier Registration</button><button type="button" class="button-secondary" data-refresh-list>Refresh</button></div>${notice?`<div class="alert alert-warning" role="status">${esc(notice)}</div>`:''}<section class="card approval-list-card"><div class="approval-list-heading"><div><h2>Supplier Onboardings</h2><p>Search and review supplier registration records.</p></div><div class="approval-filterbar"><label class="approval-search"><span class="visually-hidden">Search onboardings</span><input type="search" class="form-control" placeholder="Search supplier, ID or status" data-approval-search></label><label class="approval-status-filter"><span>Status</span><select class="form-select" data-status-filter><option value="">All statuses</option>${statusOptions.map(([code,label])=>`<option value="${code}">${esc(label)}</option>`).join('')}</select></label></div></div><div class="approval-message" role="status" aria-live="polite">Loading supplier onboardings…</div><div class="approval-table-wrap"><table class="table approval-table"><thead><tr><th>Request ID</th><th>Supplier Name</th><th>Email</th><th>Purchasing Organization</th><th>Status</th><th>Submitted</th><th><span class="visually-hidden">Details</span></th></tr></thead><tbody data-approval-rows></tbody></table></div><div class="approval-pagination"><button type="button" class="button-secondary" data-page-previous disabled>Previous</button><span data-page-label>Page 1</span><button type="button" class="button-secondary" data-page-next disabled>Next</button></div></section>`;
+    content.innerHTML=`<div class="approval-toolbar"><button type="button" class="button-secondary" data-approval-back>‹ &nbsp;Return to Supplier Registration</button><button type="button" class="button-secondary" data-refresh-list>Refresh</button></div>${notice?`<div class="alert alert-warning" role="status">${esc(notice)}</div>`:''}<section class="card approval-list-card"><form class="approval-filterbar approval-filter-form" data-approval-filters><label class="approval-filter"><span>Request ID</span><input type="search" class="form-control" name="requestId" placeholder="Request ID"></label><label class="approval-filter"><span>Supplier Name</span><input type="search" class="form-control" name="supplierName" placeholder="Supplier name"></label><label class="approval-filter"><span>Email</span><input type="search" class="form-control" name="supplierEmail" placeholder="Email"></label><label class="approval-filter"><span>Purchasing Organization</span><input type="search" class="form-control" name="purchasingOrganization" placeholder="Organization"></label><label class="approval-filter"><span>Status</span><select class="form-select" name="status"><option value="">All statuses</option>${statusOptions.map(([code,label])=>`<option value="${code}">${esc(label)}</option>`).join('')}</select></label><label class="approval-filter"><span>Submitted</span><input type="date" class="form-control" name="submitted"></label><div class="approval-filter-actions"><button type="submit" class="button-primary">Go</button><button type="reset" class="button-secondary" data-approval-clear>Clear</button></div></form><div class="approval-message" role="status" aria-live="polite">Loading supplier onboardings…</div><div class="rfq-table-wrap approval-table-wrap" tabindex="0" role="region" aria-label="Supplier onboarding records"><table class="table rfq-table rfq-list-table approval-table"><thead><tr><th>Request ID</th><th>Supplier Name</th><th>Email</th><th>Purchasing Organization</th><th>Status</th><th>Submitted</th><th><span class="visually-hidden">Details</span></th></tr></thead><tbody data-approval-rows></tbody></table></div><div class="approval-pagination"><button type="button" class="button-secondary" data-page-previous disabled>Previous</button><span data-page-label>Page 1</span><button type="button" class="button-secondary" data-page-next disabled>Next</button></div></section>`;
     content.querySelector('[data-approval-back]').addEventListener('click',back);
     content.querySelector('[data-refresh-list]').addEventListener('click',()=>load());
-    let currentQuery=selectedUuid&&/^[\da-f-]{36}$/i.test(selectedUuid)?`?$filter=${encodeURIComponent(`SAP_UUID eq guid'${selectedUuid}'`)}&$top=1`:'?$top=50&$orderby=SAP_CreatedDateTime%20desc';let nextQuery='';let pageNumber=1;const previousQueries=[];let debounce;let loadSequence=0;let restoredDetail=false;
+    let currentQuery=selectedUuid&&/^[\da-f-]{36}$/i.test(selectedUuid)?`?$filter=${encodeURIComponent(`SAP_UUID eq guid'${selectedUuid}'`)}&$top=1`:'?$top=50&$orderby=SAP_CreatedDateTime%20desc';let nextQuery='';let pageNumber=1;const previousQueries=[];let loadSequence=0;let restoredDetail=false;
     function renderRows(shown){
       const tbody=content.querySelector('[data-approval-rows]');
       tbody.innerHTML=shown.map(row=>`<tr><td>${esc(value(row.REQID||row.ID))}</td><td>${esc(value(row.SupplierName))}</td><td>${esc(value(row.SupplierEmail))}</td><td>${esc(value(row.PurchasingOrganization))}</td><td><span class="approval-status" data-status="${esc(String(row.Status||'1'))}">${esc(statusFor(row))}</span></td><td>${esc(dateFor(row.SAP_CreatedDateTime))}</td><td><button type="button" class="approval-open" aria-label="Open ${esc(value(row.SupplierName))} details" data-record-uuid="${esc(row.SAP_UUID||'')}">›</button></td></tr>`).join('');
@@ -66,13 +66,15 @@
     let records=[];
     content.querySelector('[data-page-previous]').addEventListener('click',()=>{if(!previousQueries.length)return;currentQuery=previousQueries.pop();pageNumber=Math.max(1,pageNumber-1);load(currentQuery,false)});
     content.querySelector('[data-page-next]').addEventListener('click',()=>{if(!nextQuery)return;previousQueries.push(currentQuery);currentQuery=nextQuery;pageNumber++;load(currentQuery,false)});
-    content.querySelector('[data-approval-search]').addEventListener('input',event=>{clearTimeout(debounce);debounce=setTimeout(()=>search(event.target.value),350)});
-    content.querySelector('[data-status-filter]').addEventListener('change',()=>search(content.querySelector('[data-approval-search]').value));
-    function search(text){
-      const term=String(text||'').trim().replace(/'/g,"''");previousQueries.length=0;pageNumber=1;
-      const filters=[];if(term)filters.push(`(${["SupplierName","SupplierEmail","REQID","ID"].map(field=>`substringof('${term}',${field})`).join(' or ')})`);const status=content.querySelector('[data-status-filter]').value;if(status)filters.push(`Status eq '${status}'`);
-      const filter=filters.length?`&$filter=${encodeURIComponent(filters.join(' and '))}`:'';
-      currentQuery=`?$top=50&$orderby=SAP_CreatedDateTime%20desc${filter}`;load(currentQuery,false);
+    const filterForm=content.querySelector('[data-approval-filters]');
+    filterForm.addEventListener('submit',event=>{event.preventDefault();search()});
+    filterForm.addEventListener('reset',()=>setTimeout(search,0));
+    function search(){
+      const fields=new FormData(filterForm);const filters=[];
+      for(const [key,field] of [['requestId',"REQID,ID"],['supplierName','SupplierName'],['supplierEmail','SupplierEmail'],['purchasingOrganization','PurchasingOrganization']]){const term=String(fields.get(key)||'').trim().replace(/'/g,"''");if(term){const properties=field.split(',');filters.push(properties.length>1?`(${properties.map(property=>`substringof('${term}',${property})`).join(' or ')})`:`substringof('${term}',${field})`)}}
+      const status=String(fields.get('status')||'');if(status)filters.push(`Status eq '${status}'`);
+      const submitted=String(fields.get('submitted')||'');if(submitted){const start=new Date(`${submitted}T00:00:00.000Z`);const end=new Date(start);end.setUTCDate(end.getUTCDate()+1);const literal=date=>`datetimeoffset'${date.toISOString()}'`;filters.push(`SAP_CreatedDateTime ge ${literal(start)} and SAP_CreatedDateTime lt ${literal(end)}`)}
+      previousQueries.length=0;pageNumber=1;const filter=filters.length?`&$filter=${encodeURIComponent(filters.join(' and '))}`:'';currentQuery=`?$top=50&$orderby=SAP_CreatedDateTime%20desc${filter}`;load(currentQuery,false);
     }
     async function load(query=currentQuery,reset=true){
       if(reset){previousQueries.length=0;pageNumber=1;currentQuery=query}
@@ -99,21 +101,40 @@
     content.innerHTML=`<div class="approval-toolbar"><button type="button" class="button-secondary" data-list-back>‹ &nbsp;Back to Supplier Onboardings</button><div class="approval-toolbar-actions">${stage?stage.actions.map(action=>`<button type="button" class="${action==='Approved'?'button-primary':'button-secondary'}" data-open-decision="${action}">${action==='Approved'?'Approve':action==='Rejected'?'Reject':'Send Back'}</button>`).join(''):''}</div></div><div class="approval-detail-summary card"><div>${cell('Supplier Name',parent.SupplierName)}${cell('Supplier Email',parent.SupplierEmail)}${cell('Purchasing Organization',parent.PurchasingOrganization)}${cell('Supplier Category',parent.SupplierCategory)}${cell('Request ID',parent.REQID||parent.ID)}${cell('Submitted',dateFor(parent.SAP_CreatedDateTime))}</div><span class="approval-status" data-status="${esc(String(parent.Status||'1'))}">${esc(statusFor(parent))}</span></div><div class="approval-detail-grid-layout"><div class="approval-detail-loading" role="status">Loading supplier details…</div></div><div class="modal fade" tabindex="-1" aria-labelledby="approval-modal-title" aria-hidden="true" data-approval-modal><div class="modal-dialog modal-dialog-centered"><div class="modal-content"><div class="modal-header"><h2 class="modal-title fs-5" id="approval-modal-title">Confirm decision</h2><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div><div class="modal-body"><section class="approval-modal-description"><strong data-decision-summary></strong><p data-decision-description></p></section><label for="approval-comment" class="form-label">Comment <span class="text-secondary">(optional, up to 500 characters)</span></label><textarea class="form-control" id="approval-comment" maxlength="500" rows="4" placeholder="Add a comment for the supplier"></textarea><div class="approval-modal-message" role="status" aria-live="polite"></div></div><div class="modal-footer"><button type="button" class="button-secondary" data-bs-dismiss="modal">Cancel</button><button type="button" class="button-primary" data-confirm-decision>Confirm</button></div></div></div></div>`;
     content.querySelector('[data-list-back]').addEventListener('click',back);
     const modalElement=content.querySelector('[data-approval-modal]');const modal=bootstrap.Modal.getOrCreateInstance(modalElement);let selectedDecision='';
+    let savingDecision = false;
+    modalElement.addEventListener('hide.bs.modal', event => { if (savingDecision) event.preventDefault(); });
+    const closeDecision = async () => {
+      savingDecision = false;
+      if (!modalElement.classList.contains('show')) return;
+      const hidden = new Promise(resolve => modalElement.addEventListener('hidden.bs.modal', resolve, { once: true }));
+      modal.hide();
+      await hidden;
+    };
     const descriptions={Approved:stage?.name==='Finance'?'Finance approval will create the supplier as a Business Partner in SAP.':'Purchase approval will move this onboarding to Finance review.',Rejected:'This decision rejects the onboarding at the current review stage.', 'Sent Back':'This decision returns the onboarding to the supplier for corrections.'};
     content.querySelectorAll('[data-open-decision]').forEach(button=>button.addEventListener('click',()=>{selectedDecision=button.dataset.openDecision;content.querySelector('[data-decision-summary]').textContent=`${stage.name}: ${selectedDecision==='Approved'?'Approve':selectedDecision==='Rejected'?'Reject':'Send Back'} ${parent.SupplierName||'this supplier'}?`;content.querySelector('[data-decision-description]').textContent=descriptions[selectedDecision];content.querySelector('[data-confirm-decision]').disabled=false;content.querySelector('.approval-modal-message').textContent='';content.querySelector('#approval-comment').value='';modal.show()}));
     content.querySelector('[data-confirm-decision]').addEventListener('click',()=>submitDecision(selectedDecision));
     async function submitDecision(decision){
       const message=content.querySelector('.approval-modal-message');
       const confirm=content.querySelector('[data-confirm-decision]');
+      if (savingDecision) return;
+      savingDecision = true;
       confirm.disabled=true;message.textContent=`Saving ${decision.toLowerCase()}…`;
       try{
         const response=await fetch('/api/approvals/decision',{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json'},body:JSON.stringify({uuid:parent.SAP_UUID,decision,comment:content.querySelector('#approval-comment')?.value||''})});
         const result=await response.json().catch(()=>({}));
         if(!response.ok)throw new Error(result.error||`Approval could not be saved (${response.status}).`);
-        const hidden=new Promise(resolve=>modalElement.addEventListener('hidden.bs.modal',resolve,{once:true}));modal.hide();await hidden;
+        await closeDecision();
+        await Portal.showActionResult(result.creationError ? 'SAP supplier creation needs attention' : 'Decision saved',
+          result.creationError || `The ${decision.toLowerCase()} decision for ${parent.SupplierName || 'this supplier'} was saved.`);
+        if (!modalElement.isConnected) return;
         Portal.setRoute('registration','Supplier Approvals');
-        await renderList(content,back,result.creationError?`Finance approval was saved, but SAP supplier creation needs attention: ${result.creationError}`:'');
-      }catch(error){message.textContent=error.message;confirm.disabled=false}
+        await renderList(content,back,result.creationError?`SAP supplier creation needs attention. ${result.creationError}`:'');
+      }catch(error){
+        message.textContent=error.message;
+        await closeDecision();
+        await Portal.showActionResult('Decision could not be saved', error.message);
+        confirm.disabled=false;
+      }
     }
     try{
       const uuid=String(parent.SAP_UUID||'');if(!/^[\da-f-]{36}$/i.test(uuid))throw new Error('This onboarding does not have a valid SAP UUID.');
@@ -141,5 +162,5 @@
     }catch(error){content.querySelector('.approval-detail-grid-layout').innerHTML=`<div class="approval-message approval-message-error">Supplier details could not be loaded: ${esc(error.message)}</div>`}
   }
 
-  window.SupplierApprovals={renderList};
+  window.SupplierApprovals={renderList, statusFor, dateFor};
 })();
