@@ -8,6 +8,7 @@ const services = [
   ['Onboarding', root, 'YY1_SUPPLIER_ONBOARDING'],
   ['RFQ', process.env.SAP_RFQ_ODATA_SERVICE_ROOT || `${new URL(root).origin}/sap/opu/odata/sap/Z_RFQ_SUPP_PORTAL_SB`, 'RFQ_Header'],
   ['Quotation', process.env.SAP_RFQ_PORTAL_ODATA_SERVICE_ROOT || `${new URL(root).origin}/sap/opu/odata/sap/YY1_RFQ_PORTAL_CDS`, 'YY1_RFQ_PORTAL'],
+  ['Supplier quotation', process.env.SAP_QTN_PROCESS_SERVICE_ROOT || `${new URL(root).origin}/sap/opu/odata/sap/API_QTN_PROCESS_SRV`, 'A_SupplierQuotation'],
   ['Business partner', process.env.SAP_BP_ODATA_SERVICE_ROOT || `${new URL(root).origin}/sap/opu/odata/sap/API_BUSINESS_PARTNER`, 'A_BusinessPartner'],
   ['Open PO', process.env.SAP_OPEN_PO_ODATA_SERVICE_ROOT || `${new URL(root).origin}/sap/opu/odata4/sap/z_openpo_supp_portal_sb/srvd_a2x/sap/z_openpo_supp_portal_sd/0001`, 'OpenPOHeader', false]
 ];

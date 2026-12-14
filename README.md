@@ -15,7 +15,7 @@ npm start
 
 Open `http://localhost:3000`. The UI and `/api/odata/...` endpoint share the same origin, so browser CORS does not block the SAP calls. The server calls SAP from Node and holds the SAP credentials out of the browser. If a separately hosted frontend must call this API, set `ALLOWED_ORIGIN` to that exact trusted origin; cross-origin requests are rejected when it is unset. Prefer same-origin deployment.
 
-When moving to another PC, the ignored `.env` file does not come with the clone. Configure all four SAP service roots for your tenant and the SAP credentials, then restart the server. A hostname such as `your-sap-host` is a placeholder and cannot connect to SAP. Run `npm run check:sap` to verify metadata, entity reads, and CSRF token retrieval for onboarding, RFQ, quotation, and business partner services without changing SAP records. Run `npm test` to verify GET, POST, PATCH, CSRF cookies, and ETag forwarding against a local mock SAP server. Actual write permissions and payload validation still depend on the SAP service and user.
+When moving to another PC, the ignored `.env` file does not come with the clone. Configure the SAP service roots for your tenant and the SAP credentials, then restart the server. A hostname such as `your-sap-host` is a placeholder and cannot connect to SAP. Run `npm run check:sap` to verify metadata, entity reads, and CSRF token retrieval for onboarding, RFQ, RFQ portal CBO, standard supplier quotation, and business partner services without changing SAP records. Run `npm test` to verify GET, POST, PATCH, CSRF cookies, and ETag forwarding against a local mock SAP server. Actual write permissions and payload validation still depend on the SAP service and user.
 
 ## OData proxy
 
@@ -29,7 +29,7 @@ The onboarding form is rendered inside the Supplier Registration workspace. It c
 
 Both onboarding and RFQ invitations use the same SMTP configuration. For the Google Workspace sender, set `SMTP_HOST=smtp.gmail.com` and `SMTP_PORT=587` (STARTTLS), with the mailbox address and its app password in `.env`. Restart after changing settings. Run `npm run check:mail` to verify the connection, TLS, and authentication without sending an email. This does not verify recipient acceptance or inbox delivery. Port 465 uses implicit TLS if your mail provider requires it. The office network must allow access to the configured SMTP host and port.
 
-RFQ invitations use the assigned bidders in SAP. Bidders linked to Supplier Registration use their onboarding email and token. Bidders without a linked onboarding record get an RFQ-specific invitation token, and their invitations go to `a.warade@praxisinfosolutions.com`. The fallback mailbox is 32 characters long, so SAP's 30-character `SupplierEmail` field remains blank for those invitations. The full address is used for SMTP delivery.
+RFQ invitations use the assigned bidders and email addresses from SAP's RFQ service. Bidders linked to Supplier Registration use their onboarding email and token. Bidders without a linked onboarding record receive an RFQ-specific token saved with their email in the RFQ portal CBO item. The RFQ portal CBO `SupplierEmail` field supports up to 100 characters. Supplier quotation drafts and submissions are created in SAP's standard `API_QTN_PROCESS_SRV` service.
 
 The SAP technical user needs the correct service authorizations. Configure credentials as Cloud Foundry environment variables or bind a managed credential service; do not commit secrets. For example:
 
