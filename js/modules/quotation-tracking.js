@@ -30,9 +30,8 @@
   async function renderSubmittedRevision(content, number, showList, showError, company) {
     Portal.$('#page-title').textContent = 'Revise Quotation';
     Portal.$('#page-subtitle').textContent = `Supplier quotation ${number}`;
-    content.innerHTML = `<div class="rfq-toolbar quotation-revision-toolbar"><button type="button" class="button-secondary" data-revision-back>Back to Quotations</button><span class="quotation-version" data-revision-version hidden>Current Version <strong></strong></span></div><p class="rfq-message" data-revision-message role="status">Loading quotation details…</p>${window.RfqQuotation.quotationSectionTabs()}<section data-revision-detail></section>`;
-    const back = content.querySelector('[data-revision-back]');
-    back.addEventListener('click', showList);
+    content.innerHTML = `<div class="rfq-toolbar quotation-revision-toolbar"><span class="quotation-version" data-revision-version hidden>Current Version <strong></strong></span></div><p class="rfq-message" data-revision-message role="status">Loading quotation details…</p>${window.RfqQuotation.quotationSectionTabs()}<section data-revision-detail></section>`;
+    Portal.setPageBack(showList, 'Back to Quotations');
     const versionBadge = content.querySelector('[data-revision-version]');
     const message = content.querySelector('[data-revision-message]');
     const detail = content.querySelector('[data-revision-detail]');
@@ -388,7 +387,7 @@
     }
 
     async function showSnapshots(versionIds, compare, moveFocus = false) {
-      history.innerHTML = `<div class="rfq-toolbar"><button type="button" class="button-secondary" data-history-back>Back to Versions</button></div>
+      history.innerHTML = `<div class="page-title-row quotation-history-heading"><button type="button" class="button-secondary page-back" data-history-back aria-label="Back to Versions" title="Back to Versions"></button><h2>${compare ? 'Compare Versions' : 'Quotation Version'}</h2></div>
         <p class="rfq-message" role="status">${compare ? 'Loading comparison...' : 'Loading version...'}</p><div data-version-snapshot></div>`;
       const back = history.querySelector('[data-history-back]');
       const message = history.querySelector('[role="status"]');
@@ -474,15 +473,14 @@
       quotationNumber = number;
       Portal.$('#page-title').textContent = 'Quotation Details';
       Portal.$('#page-subtitle').textContent = `Supplier quotation ${quotationNumber}`;
-      content.innerHTML = `<div class="rfq-toolbar"><button type="button" class="button-secondary" data-quotation-back>Back to Quotations</button></div>
-        <div class="quotation-detail-tabs" role="tablist" aria-label="Quotation details">
+      content.innerHTML = `<div class="quotation-detail-tabs" role="tablist" aria-label="Quotation details">
           <button type="button" id="quotation-general-tab" role="tab" aria-controls="quotation-general" aria-selected="true">General Information</button>
           <button type="button" id="quotation-history-tab" role="tab" aria-controls="quotation-history" aria-selected="false" tabindex="-1">Version History</button>
         </div>
         <div id="quotation-general" role="tabpanel" aria-labelledby="quotation-general-tab">
           <p class="rfq-message" role="status">Loading quotation details...</p></div>
         <div id="quotation-history" role="tabpanel" aria-labelledby="quotation-history-tab" hidden></div>`;
-      content.querySelector('[data-quotation-back]').addEventListener('click', showList);
+      Portal.setPageBack(showList, 'Back to Quotations');
       const detail = bindQuotationDetailTabs(content, quotationNumber, company, sections);
       fetchData(quotationNumber, {}, company).then(({ header, items }) => {
         if (!detail.isConnected) return;
@@ -502,9 +500,9 @@
       ['submissionFrom', 'Submission from', 'type="date"'],
       ['submissionTo', 'Submission to', 'type="date"']
     ];
-    content.innerHTML = `<div class="rfq-toolbar"><button type="button" class="button-secondary" data-quotation-back>‹ &nbsp;Return to RFQs & Quotes</button><button type="button" class="button-secondary" data-quotation-refresh>Refresh</button></div><section class="card rfq-card rfq-list-card"><div class="rfq-list-heading"><div><h2>${company ? 'Supplier Quotations' : 'Your Supplier Quotations'}</h2><p>${revision ? 'Open a quotation to edit it.' : 'Open a row to view SAP quotation header and item details.'}</p></div>${filterActions('quotation-list-filters')}</div>${filterForm('quotation-list-filters', fields)}<p class="rfq-message" data-quotation-message role="status" aria-live="polite">Loading quotations…</p><div class="rfq-table-wrap"><table class="table rfq-table quotation-list-table"><thead><tr><th>Quotation</th><th>RFQ</th>${company ? '<th>Supplier</th>' : ''}<th>Status</th><th>Currency</th><th>Created</th><th>Submission Date</th>${submittedRevision ? '<th>Current Version</th><th>Payment Terms</th><th>Valid Until</th>' : revision ? '' : '<th>Items</th>'}<th></th></tr></thead><tbody data-quotation-rows></tbody></table></div></section>`;
-    content.querySelector('[data-quotation-back]').addEventListener('click', back);
-    content.querySelector('[data-quotation-refresh]').addEventListener('click', showList);
+    content.innerHTML = `<section class="card rfq-card rfq-list-card"><div class="rfq-list-heading"><div><h2>${company ? 'Supplier Quotations' : 'Your Supplier Quotations'}</h2><p>${revision ? 'Open a quotation to edit it.' : 'Open a row to view SAP quotation header and item details.'}</p></div>${filterActions('quotation-list-filters')}</div>${filterForm('quotation-list-filters', fields)}<p class="rfq-message" data-quotation-message role="status" aria-live="polite">Loading quotations…</p><div class="rfq-table-wrap"><table class="table rfq-table quotation-list-table"><thead><tr><th>Quotation</th><th>RFQ</th>${company ? '<th>Supplier</th>' : ''}<th>Status</th><th>Currency</th><th>Created</th><th>Submission Date</th>${submittedRevision ? '<th>Current Version</th><th>Payment Terms</th><th>Valid Until</th>' : revision ? '' : '<th>Items</th>'}<th></th></tr></thead><tbody data-quotation-rows></tbody></table></div></section>`;
+    Portal.setPageBack(back, 'Return to RFQs & Quotes');
+    content.querySelector('[data-rfq-refresh]').addEventListener('click', showList);
     const body = content.querySelector('[data-quotation-rows]');
     const message = content.querySelector('[data-quotation-message]');
     const form = content.querySelector('[data-rfq-filters]');

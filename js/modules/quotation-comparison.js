@@ -7,7 +7,6 @@
       <section class="card rfq-card rfq-comparison-filters">
         <form class="rfq-comparison-form" autocomplete="off" novalidate>
           <div class="rfq-comparison-controls">
-            <button type="button" class="button-secondary" data-comparison-back>Return to RFQs &amp; Quotes</button>
             <div class="rfq-comparison-field">
               <label for="comparison-rfq" class="form-label">RFQ Number <span class="text-danger" aria-hidden="true">*</span></label>
               <input id="comparison-rfq" name="rfqNumber" class="form-control" type="text" required
@@ -19,16 +18,20 @@
               <button type="button" id="comparison-item" class="button-secondary" aria-labelledby="comparison-item-label comparison-item" aria-controls="comparison-item-options" aria-expanded="false" disabled>Enter RFQ first</button>
               <div id="comparison-item-options" class="rfq-comparison-options rfq-comparison-item-options" role="group" aria-labelledby="comparison-item-label" hidden></div>
             </div>
-            <button type="submit" class="button-primary">Go</button>
+            <div class="rfq-comparison-actions">
+              <button type="submit" class="button-primary">Go</button>
+              <button type="button" class="button-primary rfq-comparison-export" data-export-comparison disabled title="Export to Excel"><svg aria-hidden="true" viewBox="0 0 16 16" width="15" height="15" fill="none"><path d="M3 1.5h6l4 4v9H3zM9 1.5v4h4M5 8h6M5 10.5h6M5 13h4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Export</span></button>
+            </div>
           </div>
           <p class="rfq-message mb-0" role="status"></p>
         </form>
       </section>`;
-    content.querySelector('[data-comparison-back]').addEventListener('click', back);
+    Portal.setPageBack(back, 'Return to RFQs & Quotes');
     const form = content.querySelector('form');
     const input = form.elements.rfqNumber;
     const list = content.querySelector('[role=listbox]');
     const status = form.querySelector('[role=status]');
+    const exportButton = form.querySelector('[data-export-comparison]');
     let selected = -1;
     let timer;
     let request;
@@ -56,7 +59,13 @@
       closeItems();
       itemButton.disabled = !validRfq(number);
       itemButton.textContent = itemButton.disabled ? 'Enter RFQ first' : 'All items';
+      clearComparison();
+    }
+
+    function clearComparison() {
       content.querySelector('[data-comparison-results]')?.remove();
+      exportButton.disabled = true;
+      exportButton.onclick = null;
     }
 
     function getComparison() {
@@ -224,7 +233,7 @@
       const attempt = ++submission;
       const selection = new Set(selectedItems);
       status.textContent = 'Loading comparison...';
-      content.querySelector('[data-comparison-results]')?.remove();
+      clearComparison();
       try {
         const rows = await getComparison();
         if (attempt !== submission || !form.isConnected) return;
@@ -236,8 +245,9 @@
         output.className = 'card rfq-card rfq-comparison-results';
         output.dataset.comparisonResults = '';
         output.innerHTML = renderComparison(rows, selection);
-        output.querySelector('[data-export-comparison]').addEventListener('click', () => exportComparison(rows, status, selection));
         content.append(output);
+        exportButton.onclick = () => exportComparison(rows, status, selection);
+        exportButton.disabled = false;
         status.textContent = '';
       } catch (error) {
         if (attempt === submission && form.isConnected) status.textContent = error.message;
@@ -290,7 +300,7 @@
     });
     const suppliers = [...groups.values()];
     const fixed = ['RFQ','Supplier Quotation Item','Material','Material Description','Quotation Quantity','Unit Of Measure'];
-    let html = `<div class="rfq-comparison-toolbar"><div class="rfq-comparison-meta"><strong>RFQ ${esc(rows[0].RFQNumber)}</strong><span>${esc(rows[0].RFQDescription)}</span></div><button type="button" class="button-primary rfq-comparison-export" data-export-comparison title="Export to Excel"><svg aria-hidden="true" viewBox="0 0 16 16" width="15" height="15" fill="none"><path d="M3 1.5h6l4 4v9H3zM9 1.5v4h4M5 8h6M5 10.5h6M5 13h4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Export</span></button></div>`;
+    let html = `<div class="rfq-comparison-toolbar"><div class="rfq-comparison-meta"><strong>RFQ ${esc(rows[0].RFQNumber)}</strong><span>${esc(rows[0].RFQDescription)}</span></div></div>`;
     const headings = suppliers.map(g => `${g.supplier ?? ''}${g.supplierName ? ` (${g.supplierName})` : ''} - ${g.quotation ? `Quotation: ${g.quotation}` : 'No quotation'}`);
     const columns = ['Quoted Unit Rate', 'Quoted Net Amount', 'Negotiated Unit Rate', 'Negotiated Net Amount'];
     html += comparisonGridHeader(fixed, headings, columns);

@@ -24,13 +24,12 @@
     Portal.$('#page-title').textContent = title;
     Portal.$('#page-subtitle').textContent = creation ? 'SAP supplier number and creation history' : 'Current status and approval history';
     Portal.$('#view-label').textContent = 'SUPPLIER REGISTRATION';
-    content.innerHTML = `<div class="approval-toolbar"><button type="button" class="button-secondary" data-status-back>‹ &nbsp;Return to Supplier Registration</button>
-      <button type="button" class="button-secondary" data-status-refresh>Refresh</button></div>
+    content.innerHTML = `<div class="approval-toolbar"><button type="button" class="button-secondary" data-status-refresh>Refresh</button></div>
       <p class="approval-message" data-status-message role="status" aria-live="polite"></p><div data-status-results></div>`;
     const message = content.querySelector('[data-status-message]');
     const results = content.querySelector('[data-status-results]');
     const refresh = content.querySelector('[data-status-refresh]');
-    content.querySelector('[data-status-back]').addEventListener('click', back);
+    Portal.setPageBack(back, 'Return to Supplier Registration');
     refresh.addEventListener('click', load);
     load();
 

@@ -115,10 +115,7 @@
     Portal.$('#page-title').textContent = 'Submit Quotation';
     Portal.$('#page-subtitle').textContent = company ? 'Select an open RFQ to prepare a supplier quotation' : 'Open RFQs assigned to your supplier';
     Portal.$('#view-label').textContent = company ? 'COMPANY RFQ DETAILS' : 'SUPPLIER RFQ DETAILS';
-    content.innerHTML = `<div class="rfq-toolbar">
-      <button type="button" class="button-secondary" data-q-list-back>Return to RFQs &amp; Quotes</button>
-      <button type="button" class="button-secondary" data-q-refresh>Refresh</button>
-    </div><section class="card rfq-card rfq-list-card">
+    content.innerHTML = `<section class="card rfq-card rfq-list-card">
       <div class="rfq-list-heading"><h2>Open Requests for Quotation</h2>${filterActions('open-rfq-filters')}</div>
       ${filterForm('open-rfq-filters')}
       <p class="rfq-message" data-q-list-message role="status" aria-live="polite"></p>
@@ -134,7 +131,7 @@
     </section>`;
     const message = content.querySelector('[data-q-list-message]');
     const body = content.querySelector('[data-q-list-rows]');
-    const refresh = content.querySelector('[data-q-refresh]');
+    const refresh = content.querySelector('[data-rfq-refresh]');
     const next = content.querySelector('[data-q-next]');
     const countLabel = content.querySelector('[data-q-count]');
     const form = content.querySelector('[data-rfq-filters]');
@@ -156,7 +153,7 @@
       showPage(1, {});
     });
     const open = number => render(content, { RequestForQuotation: number }, () => showPage(page), '', company);
-    content.querySelector('[data-q-list-back]').addEventListener('click', back);
+    Portal.setPageBack(back, 'Return to RFQs & Quotes');
     content.querySelector('[data-q-prev]').addEventListener('click', () => showPage(page - 1));
     next.addEventListener('click', () => showPage(page + 1));
     refresh.addEventListener('click', load);
@@ -205,7 +202,7 @@
     Portal.$('#page-title').textContent = title;
     Portal.$('#page-subtitle').textContent = revisionNumber ? `Supplier quotation ${revisionNumber}` : 'Prepare your supplier quotation';
     Portal.$('#view-label').textContent = company ? 'COMPANY RFQ DETAILS' : 'SUPPLIER RFQ DETAILS';
-    content.innerHTML=`<div class="rfq-toolbar${revisionNumber ? ' quotation-revision-toolbar' : ''}"><button type="button" class="button-secondary" data-q-back>‹ &nbsp;Return</button>${revisionNumber ? '<span class="quotation-version">Current Version <strong data-q-version></strong></span>' : ''}</div><p class="rfq-message" data-q-message role="status" aria-live="polite"></p>${quotationSectionTabs()}<form class="card rfq-card rfq-quote-form" data-q-form data-warn-unsaved hidden><section id="quotation-general" class="quotation-content-section"><h2>General Information</h2><div class="rfq-quote-grid"><label>RFQ Number<input class="form-control" name="RFQNumber" value="${esc(initialNo)}" readonly></label><label>RFQ Status<input class="form-control" name="RFQStatus" readonly></label><label>Supplier${company && !revisionNumber ? '<select class="form-control" name="Supplier" required disabled><option value="">Loading suppliers?</option></select>' : '<input class="form-control" name="SupplierName" readonly>'}</label><input type="hidden" name="SupplierNumber"><label>RFQ Due Date<input class="form-control" name="RFQdueDate" type="date" readonly></label><label>Quotation Submission Date<input class="form-control" name="QuotationSubmissionDate" type="date" required></label><label>Currency<input class="form-control" name="Currency" maxlength="5" readonly></label><label>Payment Terms<input class="form-control" name="PaymentTerms" maxlength="4"></label><label>Supply From Location<input class="form-control" name="SupplyLocation" maxlength="28"></label><label>Quotation Valid Till<input class="form-control" name="QuotationValidTill" type="date"></label><label>Freight / Incoterms<input class="form-control" name="FreightIncoterms" maxlength="3"></label>${chargeFields()}<label class="wide">Header Remarks<textarea class="form-control" name="HeaderRemarks" maxlength="500" rows="2"></textarea></label></div></section><section id="quotation-items" class="quotation-content-section"><div class="rfq-quote-items-heading"><h2>Quotation Items</h2><div class="rfq-quote-file-actions"><button type="button" class="button-primary rfq-quote-file-button" data-q-download title="Download item details and quotation fields as Excel"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M8 1.5v8m-3-3 3 3 3-3M2 10.5v3h12v-3"/></svg><span>Download Excel</span></button><button type="button" class="button-primary rfq-quote-file-button" data-q-upload-trigger title="Upload a completed quotation Excel file"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M8 14.5v-8m-3 3 3-3 3 3M2 5.5v-3h12v3"/></svg><span>Upload Excel</span></button><input type="file" data-q-upload accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden></div></div><div class="rfq-table-wrap"><table class="table rfq-table rfq-quote-items"><thead><tr><th>Item</th><th>Description</th><th>Requested Qty</th><th>Quoted Qty</th><th>Price</th><th>Expected Delivery</th><th>Special Conditions</th></tr></thead><tbody data-q-items><tr><td colspan="7" class="rfq-empty">Select an RFQ.</td></tr></tbody></table></div><p class="rfq-message" data-q-status role="status" aria-live="polite"></p></section>${attachmentSection()}<div class="rfq-quote-actions"><button type="button" class="button-secondary" data-q-draft>Save Draft</button><button type="submit" class="button-primary">Submit Quotation</button></div></form>`;
+    content.innerHTML=`${revisionNumber ? '<div class="rfq-toolbar quotation-revision-toolbar"><span class="quotation-version">Current Version <strong data-q-version></strong></span></div>' : ''}<p class="rfq-message" data-q-message role="status" aria-live="polite"></p>${quotationSectionTabs()}<form class="card rfq-card rfq-quote-form" data-q-form data-warn-unsaved hidden><section id="quotation-general" class="quotation-content-section"><h2>General Information</h2><div class="rfq-quote-grid"><label>RFQ Number<input class="form-control" name="RFQNumber" value="${esc(initialNo)}" readonly></label><label>RFQ Status<input class="form-control" name="RFQStatus" readonly></label><label>Supplier${company && !revisionNumber ? '<select class="form-control" name="Supplier" required disabled><option value="">Loading suppliers?</option></select>' : '<input class="form-control" name="SupplierName" readonly>'}</label><input type="hidden" name="SupplierNumber"><label>RFQ Due Date<input class="form-control" name="RFQdueDate" type="date" readonly></label><label>Quotation Submission Date<input class="form-control" name="QuotationSubmissionDate" type="date" required></label><label>Currency<input class="form-control" name="Currency" maxlength="5" readonly></label><label>Payment Terms<input class="form-control" name="PaymentTerms" maxlength="4"></label><label>Supply From Location<input class="form-control" name="SupplyLocation" maxlength="28"></label><label>Quotation Valid Till<input class="form-control" name="QuotationValidTill" type="date"></label><label>Freight / Incoterms<input class="form-control" name="FreightIncoterms" maxlength="3"></label>${chargeFields()}<label class="wide">Header Remarks<textarea class="form-control" name="HeaderRemarks" maxlength="500" rows="2"></textarea></label></div></section><section id="quotation-items" class="quotation-content-section"><div class="rfq-quote-items-heading"><h2>Quotation Items</h2><div class="rfq-quote-file-actions"><button type="button" class="button-primary rfq-quote-file-button" data-q-download title="Download item details and quotation fields as Excel"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M8 1.5v8m-3-3 3 3 3-3M2 10.5v3h12v-3"/></svg><span>Download Excel</span></button><button type="button" class="button-primary rfq-quote-file-button" data-q-upload-trigger title="Upload a completed quotation Excel file"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M8 14.5v-8m-3 3 3-3 3 3M2 5.5v-3h12v3"/></svg><span>Upload Excel</span></button><input type="file" data-q-upload accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden></div></div><div class="rfq-table-wrap"><table class="table rfq-table rfq-quote-items"><thead><tr><th>Item</th><th>Description</th><th>Requested Qty</th><th>Quoted Qty</th><th>Price</th><th>Expected Delivery</th><th>Special Conditions</th></tr></thead><tbody data-q-items><tr><td colspan="7" class="rfq-empty">Select an RFQ.</td></tr></tbody></table></div><p class="rfq-message" data-q-status role="status" aria-live="polite"></p></section>${attachmentSection()}<div class="rfq-quote-actions"><button type="button" class="button-secondary" data-q-draft>Save Draft</button><button type="submit" class="button-primary">Submit Quotation</button></div></form>`;
     const form = content.querySelector('[data-q-form]');
     bindAttachmentSection(form);
     bindQuotationSections(content);
@@ -220,7 +217,7 @@
     let editable = false;
     let saving = false;
 
-    content.querySelector('[data-q-back]').addEventListener('click', back);
+    Portal.setPageBack(back, 'Return to the list');
 
     function setEditable(value) {
       editable = value;
