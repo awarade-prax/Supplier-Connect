@@ -15,14 +15,15 @@
     return String(title || '').toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
   }
 
-  function writeRoute(id, title, replace = false, recordId = '') {
-    const path = `#/${id}${title ? `/${featureSlug(title)}` : ''}${recordId ? `/${encodeURIComponent(recordId)}` : ''}`;
+  function writeRoute(id, title, replace = false, recordId = '', ...sections) {
+    const recordPath = recordId ? '/' + [recordId, ...sections].map(encodeURIComponent).join('/') : '';
+    const path = `#/${id}${title ? `/${featureSlug(title)}` : ''}${recordPath}`;
     const url = `${location.pathname}${location.search}${path}`;
     if (url === `${location.pathname}${location.search}${location.hash}`) { lastRoutedUrl = location.href; return; }
     history[replace ? 'replaceState' : 'pushState']({ module: id, feature: title || '' }, '', url);
     lastRoutedUrl = location.href;
   }
-  Portal.setRoute = (id, title, recordId = '') => writeRoute(id, title, false, recordId);
+  Portal.setRoute = (id, title, recordId = '', ...sections) => writeRoute(id, title, false, recordId, ...sections);
 
   function registrationItems() {
     const registration = modules.find(module => module.id === 'registration');
@@ -88,6 +89,7 @@
   }
 
   function renderHome() {
+    Portal.setPageBack();
     Portal.$('#page-title').textContent = 'Dashboard';
     Portal.$('#page-subtitle').textContent = 'Application Launchpad';
     Portal.$('#view-label').textContent = contextLabel;
@@ -96,6 +98,7 @@
   }
 
   function renderModule(module) {
+    Portal.setPageBack();
     Portal.$('#page-title').textContent = module.title;
     Portal.$('#page-subtitle').textContent = module.subtitle;
     Portal.$('#view-label').textContent = contextLabel;
@@ -105,7 +108,7 @@
     }
     const items = module.id === 'registration' ? registrationItems()
       : module.id === 'rfq' && emailMode ? module.items.filter(item => ['RFQ Inbox', 'Submit Quotation', 'Revise Quotation', 'Quotation Tracking'].includes(item[1]))
-      : module.id === 'po' ? module.items.filter(item => emailMode ? item[1] !== 'Open PO Report' : item[1] !== 'PO Inbox')
+      : module.id === 'po' ? module.items.filter(item => emailMode ? !['Open PO Report', 'View / Download PO', 'PO Acknowledgement'].includes(item[1]) : item[1] !== 'PO Inbox')
       : module.items;
     content.innerHTML = `<div class="section-caption"><strong>${Portal.escapeHtml(module.subtitle)}</strong><span class="supplier-badge">${contextLabel}</span></div><div class="tile-grid row row-cols-1 row-cols-sm-2 row-cols-xl-3 row-cols-xxl-4 g-3 g-xl-4">${items.map(item => Portal.iconTile(item)).join('')}</div>`;
     Portal.bindTiles(content);
@@ -127,10 +130,16 @@
       window.PoInbox.render(content, () => setActive('po'), recordId);
       return;
     }
-    if (current === 'po' && detail.title === 'Open PO Report') {
+    if (current === 'po' && ['Open PO Report', 'View / Download PO', 'PO Acknowledgement'].includes(detail.title)) {
       if (emailMode) { writeRoute('po', '', true); renderModule(modules.find(module => module.id === 'po')); return; }
       if (updateRoute) writeRoute('po', detail.title, false, recordId);
-      window.OpenPoReport.render(content, () => setActive('po'), recordId);
+      const report = window.OpenPoReport;
+      const render = {
+        'Open PO Report': report.render,
+        'View / Download PO': report.renderAll,
+        'PO Acknowledgement': report.renderAcknowledgement
+      }[detail.title];
+      render(content, () => setActive('po'), recordId);
       return;
     }
     if (updateRoute) writeRoute(current, detail.title, false, recordId);

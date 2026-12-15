@@ -9,7 +9,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
-test('Open PO display schema covers every scalar field of all four service entities', () => {
+test('PO display schemas cover the scalar fields of all six service entities', () => {
   const metadata = fs.readFileSync(path.join(__dirname, '..', 'docs', 'odata', 'Z_OPENPO_SUPP_PORTAL.xml'), 'utf8');
   const window = {};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'js', 'modules', 'open-po-schema.js'), 'utf8'), { window });
@@ -17,11 +17,12 @@ test('Open PO display schema covers every scalar field of all four service entit
   for (const match of metadata.matchAll(/<EntitySet\b[^>]*Name="([^"]+)"[^>]*EntityType="([^"]+)"/g)) {
     const name = match[1], type = match[2].split('.').pop();
     const entity = metadata.match(new RegExp(`<EntityType Name="${type}"[\\s\\S]*?</EntityType>`))[0];
-    const fields = [...entity.matchAll(/<Property\b[^>]*Name="([^"]+)"/g)].map(value => value[1]);
-    assert.deepEqual(Array.from(window.OPEN_PO_SCHEMA[name], field => field.name), fields);
+    const fields = Array.from(entity.matchAll(/<Property\b[^>]*Name="([^"]+)"[^>]*Type="([^"]+)"/g), ([, field, type]) => [field, type]);
+    const displaySchema = window.OPEN_PO_SCHEMA[name.replace(/^AllPO/, 'OpenPO')];
+    assert.deepEqual(Array.from(displaySchema, ({ name, type }) => [name, type]), fields);
     count += fields.length;
   }
-  assert.equal(count, 101);
+  assert.equal(count, 187);
   assert.equal(Object.keys(window.OPEN_PO_SCHEMA).length, 4);
 });
 
@@ -52,7 +53,7 @@ test('OData forwarding, email workflows, and quotation draft/submission', { time
       return res.end(JSON.stringify({ d: { results: [] } }));
     }
     const requestUrl = new URL(req.url, 'http://localhost');
-    if (requestUrl.pathname.startsWith('/sap/OpenPO')) {
+    if (/^\/sap\/(OpenPO|AllPO)/.test(requestUrl.pathname)) {
       const entity = requestUrl.pathname.split('/').pop();
       const filter = requestUrl.searchParams.get('$filter') || '';
       if (entity === 'OpenPOHeader' && filter.includes('Supplier eq')) {
@@ -265,6 +266,20 @@ test('OData forwarding, email workflows, and quotation draft/submission', { time
       assert.equal((await fetch(url + filter('4500000002'), { headers })).status, 403);
       assert.equal((await fetch(url, { headers })).status, 400);
       assert.equal((await fetch(url + filter('4500000001') + encodeURIComponent(" or PurchaseOrder eq '4500000002'"), { headers })).status, 400);
+    }
+  });
+  await t.test('All PO collections are read-only and available in company view', async () => {
+    for (const entity of ['AllPOHeader', 'AllPOItem']) {
+      const url = `${base}/api/open-po/${entity}`;
+      const response = await fetch(url + '?$top=1');
+      assert.equal(response.status, 200);
+      const page = await response.json();
+      assert.equal(page.value[0].PurchaseOrder, '4500000001');
+      assert.equal(page['@odata.nextLink'], `/api/open-po/${entity}?$skip=1&$top=1`);
+      assert.equal((await fetch(base + page['@odata.nextLink'])).status, 200);
+      assert.equal((await fetch(url, { method: 'POST' })).status, 405);
+      const headers = { 'X-Supplier-Access-Token': token, 'X-PO-Inbox-Access': 'true' };
+      assert.equal((await fetch(url + '?poInbox=true', { headers })).status, 403);
     }
   });
   for (const endpoint of ['/api/odata/YY1_SUPPLIER_ONBOARDING?$top=50', '/api/rfq/odata/RFQ_Header?$top=50']) {

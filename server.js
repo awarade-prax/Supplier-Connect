@@ -28,6 +28,7 @@ const rfqInvitationQueues = new Map();
 const openedRfqInvitationTokens = new Set();
 const OPEN_PO_SERVICE_ROOT = (process.env.SAP_OPEN_PO_ODATA_SERVICE_ROOT || `${new URL(SERVICE_ROOT).origin}/sap/opu/odata4/sap/z_openpo_supp_portal_sb/srvd_a2x/sap/z_openpo_supp_portal_sd/0001`).replace(/\/$/, '');
 const OPEN_PO_ENTITY_SETS = new Set(['OpenPOHeader', 'OpenPOItem', 'OpenPOItemHistorySum', 'OpenPOItemScheduleSum']);
+const ALL_PO_ENTITY_SETS = new Set(['AllPOHeader', 'AllPOItem']);
 const SAP_USERNAME = process.env.SAP_USERNAME || '';
 const SAP_PASSWORD = process.env.SAP_PASSWORD || '';
 const ALLOWED_ORIGIN = process.env.ALLOWED_ORIGIN || '';
@@ -488,13 +489,14 @@ async function reviseSubmittedQuotation(req, res, cors, quotationNumber, supplie
       || versions.find(row => row.SupplierQuotation === quotationNumber && row !== newest);
     const pending = newest?.SupplierQuotation === quotationNumber && !isLatestQuotationVersion(newest) ? newest : undefined;
     if (!pending && Number(newest?.VersionNo) >= 999) throw new Error('The quotation version limit has been reached.');
-    const hasStandardChanges = Object.keys(revision.header).length || [...revision.items.values()].some(data => Object.keys(data).length);
+    const hasStandardChanges = Object.keys(revision.header).length || [...revision.items.values()].some(data => Object.keys(data).length) || revision.itemRemarks.size;
     if (!pending && !Object.keys(charges).length && !hasStandardChanges && !revision.deliveryDates.size)
       throw Object.assign(new Error('Change a quotation field before saving.'), { statusCode: 400 });
     const remarksSource = previous || pending;
     const previousItems = await readQuotationCboItemDetails(remarksSource);
     const previousItem = item => previousItems.get(companyQuotationItemKey(item.SupplierQuotationItem));
-    const token = hasStandardChanges ? await getCsrf('A_SupplierQuotation', root) : null;
+    const hasSapChanges = Object.keys(revision.header).length || [...revision.items.values()].some(data => Object.keys(data).length);
+    const token = hasSapChanges ? await getCsrf('A_SupplierQuotation', root) : null;
     const patch = async (path, data, current, operation) => {
       if (!Object.keys(data).length) return;
       patchAttempted = true;
@@ -529,7 +531,9 @@ async function reviseSubmittedQuotation(req, res, cors, quotationNumber, supplie
       savedHeader, savedItems, versionRows, existingCbo: pending,
       headerRemarks: remarksSource?.HeaderRemarks || '',
       charges: { ...quotationCharges(remarksSource), ...quotationCharges(pending), ...charges },
-      itemRemarks: item => previousItem(item)?.ItemRemarks || '',
+      itemRemarks: item => revision.itemRemarks.has(companyQuotationItemKey(item.SupplierQuotationItem))
+        ? revision.itemRemarks.get(companyQuotationItemKey(item.SupplierQuotationItem))
+        : previousItem(item)?.ItemRemarks || '',
       deliveryDate: (item, current) => revision.deliveryDates.has(item.SupplierQuotationItem)
         ? revision.deliveryDates.get(item.SupplierQuotationItem)
         : current ? current.ScheduleLineDeliveryDate : previousItem(item)?.ScheduleLineDeliveryDate
@@ -1497,14 +1501,15 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   if (url.pathname.startsWith('/api/open-po/')) {
     const cors = corsHeaders(req);
+    const entity = url.pathname.slice('/api/open-po/'.length);
+    const allPo = ALL_PO_ENTITY_SETS.has(entity);
     let supplierContext = Boolean(req.headers['x-supplier-access-token']) || url.searchParams.has('token');
     try { supplierContext ||= new URL(req.headers.referer).searchParams.has('token'); } catch { /* No referring page. */ }
     const poInboxAccess = req.headers['x-po-inbox-access'] === 'true' || url.searchParams.get('poInbox') === 'true';
-    if (supplierContext && !poInboxAccess) return send(res, 403, JSON.stringify({ error: 'Open PO Report is available only in company view.' }), undefined, cors);
+    if (supplierContext && (!poInboxAccess || allPo)) return send(res, 403, JSON.stringify({ error: allPo ? 'View / Download PO is available only in company view.' : 'Open PO Report is available only in company view.' }), undefined, cors);
     if (req.method === 'OPTIONS') { res.writeHead(204, cors); return res.end(); }
     if (req.method !== 'GET') return send(res, 405, JSON.stringify({ error: 'Open PO Report is read-only.' }), undefined, cors);
-    const entity = url.pathname.slice('/api/open-po/'.length);
-    if (!OPEN_PO_ENTITY_SETS.has(entity)) return send(res, 404, JSON.stringify({ error: 'Unknown Open PO entity.' }), undefined, cors);
+    if (!allPo && !OPEN_PO_ENTITY_SETS.has(entity)) return send(res, 404, JSON.stringify({ error: 'Unknown Open PO entity.' }), undefined, cors);
     if (!SAP_USERNAME || !SAP_PASSWORD) return send(res, 503, JSON.stringify({ error: 'SAP credentials are missing.' }), undefined, cors);
     const allowedOptions = new Set(['$filter', '$orderby', '$top', '$skip', '$count', '$skiptoken', 'poInbox']);
     if ([...url.searchParams.keys()].some(key => !allowedOptions.has(key))) return send(res, 400, JSON.stringify({ error: 'Unsupported Open PO query option.' }), undefined, cors);
