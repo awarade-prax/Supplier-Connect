@@ -15,14 +15,15 @@
     return String(title || '').toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
   }
 
-  function writeRoute(id, title, replace = false, recordId = '') {
-    const path = `#/${id}${title ? `/${featureSlug(title)}` : ''}${recordId ? `/${encodeURIComponent(recordId)}` : ''}`;
+  function writeRoute(id, title, replace = false, recordId = '', ...sections) {
+    const recordPath = recordId ? '/' + [recordId, ...sections].map(encodeURIComponent).join('/') : '';
+    const path = `#/${id}${title ? `/${featureSlug(title)}` : ''}${recordPath}`;
     const url = `${location.pathname}${location.search}${path}`;
     if (url === `${location.pathname}${location.search}${location.hash}`) { lastRoutedUrl = location.href; return; }
     history[replace ? 'replaceState' : 'pushState']({ module: id, feature: title || '' }, '', url);
     lastRoutedUrl = location.href;
   }
-  Portal.setRoute = (id, title, recordId = '') => writeRoute(id, title, false, recordId);
+  Portal.setRoute = (id, title, recordId = '', ...sections) => writeRoute(id, title, false, recordId, ...sections);
 
   function registrationItems() {
     const registration = modules.find(module => module.id === 'registration');

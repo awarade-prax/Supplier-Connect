@@ -227,31 +227,38 @@
       `<div><span>${esc(label)}</span><strong>${esc(value(content))}</strong></div>`).join('')}</div>`;
   }
 
-  function renderVersionSnapshot(header, items) {
-    const metadata = [
+  function versionFields(header) {
+    return [
       ['Quotation', header.SupplierQuotation], ['RFQ', header.RFQNumber], ['Supplier', header.Supplier],
       ['Status', statusText(header.QuotationStatus)], ['Currency', header.DocumentCurrency],
       ['Submission Date', dateValue(header.QuotationSubmissionDate)], ['Valid Until', dateValue(header.BindingPeriodValidityEndDate)],
       ['Payment Terms', header.PaymentTerms], ['Incoterms', header.IncotermsClassification], ['Incoterms Location', header.IncotermsLocation1],
       ['P&F Charges', header.PFCharges], ['Installation Software Charges', header.InstallationSoftwareCharges],
-      ['Freight', header.Freight], ['Insurance', header.Insurance], ['Description', header.SAP_Description]
+      ['Freight', header.Freight], ['Insurance', header.Insurance], ['Description', header.SAP_Description],
+      ['Header Remarks', header.HeaderRemarks], ['Posting Message', header.PostingMessage]
     ];
+  }
+
+  const versionItemColumns = [
+    ['Item', 'SupplierQuotationItem'], ['RFQ Item', 'RequestForQuotationItem'], ['Description', 'PurchasingDocumentItemText'],
+    ['Material', 'Material'], ['Plant', 'Plant'], ['Quoted Qty', 'ScheduleLineOrderQuantity'], ['Unit', 'OrderQuantityUnit'],
+    ['Price', 'NetPriceAmount'], ['Price Unit', 'NetPriceQuantity'], ['Currency', 'DocumentCurrency'],
+    ['Delivery Date', 'ScheduleLineDeliveryDate', dateValue], ['Item Remarks', 'ItemRemarks'],
+    ['CBO Status', 'SAP_LifecycleStatus_Text'], ['CBO Item ID', 'SAP_UUID']
+  ];
+
+  function renderVersionSnapshot(header, items) {
+    const columns = versionItemColumns;
+    const fields = versionFields(header);
     const audit = [
       ['Created', dateValue(header.SAP_CreatedDateTime)], ['Created By', header.SAP_CreatedByUser_Text || header.SAP_CreatedByUser],
       ['Last Changed', dateValue(header.SAP_LastChangedDateTime)], ['Last Changed By', header.SAP_LastChangedByUser_Text || header.SAP_LastChangedByUser],
       ['CBO Lifecycle Status', header.SAP_LifecycleStatus_Text || header.SAP_LifecycleStatus], ['CBO Record ID', header.SAP_UUID]
     ];
-    const columns = [
-      ['Item', 'SupplierQuotationItem'], ['RFQ Item', 'RequestForQuotationItem'], ['Description', 'PurchasingDocumentItemText'],
-      ['Material', 'Material'], ['Plant', 'Plant'], ['Quoted Qty', 'ScheduleLineOrderQuantity'], ['Unit', 'OrderQuantityUnit'],
-      ['Price', 'NetPriceAmount'], ['Price Unit', 'NetPriceQuantity'], ['Currency', 'DocumentCurrency'],
-      ['Delivery Date', 'ScheduleLineDeliveryDate', dateValue], ['Item Remarks', 'ItemRemarks'],
-      ['CBO Status', 'SAP_LifecycleStatus_Text'], ['CBO Item ID', 'SAP_UUID']
-    ];
     return `<section class="card rfq-card">
       <div class="rfq-card-heading"><h2>Version ${esc(value(header.VersionNo))}</h2>${isCurrentVersion(header) ? '<span class="quotation-version">Current version</span>' : ''}</div>
-      ${historyFields(metadata)}
-      <div class="quotation-history-notes">${historyFields([['Header Remarks', header.HeaderRemarks], ['Posting Message', header.PostingMessage]])}</div>
+      ${historyFields(fields.slice(0, -2))}
+      <div class="quotation-history-notes">${historyFields(fields.slice(-2))}</div>
       <details class="quotation-history-audit"><summary>Record information</summary>${historyFields(audit)}</details>
       </section><section class="card rfq-card"><div class="rfq-card-heading"><h2>Quotation Items</h2><span>${items.length} item${items.length === 1 ? '' : 's'}</span></div>
       <div class="rfq-table-wrap"><table class="table rfq-table quotation-items-table"><thead><tr>${columns.map(([label]) => `<th>${esc(label)}</th>`).join('')}</tr></thead>
@@ -263,65 +270,173 @@
     return header.IsLatest === true || header.IsLatest === 'true';
   }
 
-  function bindQuotationDetailTabs(container, number, company) {
+  function renderVersionComparison(snapshots, number) {
+    const { comparisonGridHeader, groupColor } = window.QuotationComparison;
+    const formatPrice = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 3 });
+    const decimal = raw => raw == null || String(raw).trim() === '' ? NaN : Number(raw);
+    const price = raw => Number.isFinite(decimal(raw)) ? formatPrice.format(decimal(raw)) : '';
+    const itemAmount = item => {
+      if (item.NetAmount != null && String(item.NetAmount).trim() !== '') return decimal(item.NetAmount);
+      const priceUnit = decimal(item.NetPriceQuantity);
+      return priceUnit > 0 ? decimal(item.ScheduleLineOrderQuantity) * decimal(item.NetPriceAmount) / priceUnit : NaN;
+    };
+    const charges = [
+      ['Freight', 'Freight'], ['Insurance', 'Insurance'], ['P&F Charges', 'PFCharges'],
+      ['Installation / Software Charges', 'InstallationSoftwareCharges']
+    ];
+    const fixed = ['RFQ', 'Supplier Quotation Item', 'Material', 'Material Description'];
+    const columns = ['Quoted Quantity', 'Quoted Price', 'Price Unit', 'Quoted Net Amount', 'Delivery Date', 'Item Remarks'];
+    const firstHeader = snapshots[0].header;
+    const headings = snapshots.map(({ header }) => `Version ${value(header.VersionNo)}${isCurrentVersion(header) ? ' (Current)' : ''}${header.DocumentCurrency ? ` ? ${header.DocumentCurrency}` : ''}`);
+    const itemsByVersion = snapshots.map(({ items }) =>
+      new Map(items.map(item => [String(item.SupplierQuotationItem), item])));
+    const itemNumbers = [...new Set(itemsByVersion.flatMap(items => [...items.keys()]))]
+      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+
+    const cell = (content, index, numeric = false) =>
+      `<td class="comparison-cell-${groupColor(index)}${numeric ? ' num' : ''}">${esc(content)}</td>`;
+    const summaryRow = (label, cells, rowClass = 'charge-row') =>
+      `<tr class="${rowClass}"><th scope="row" colspan="${fixed.length}">${esc(label)}</th>${cells.join('')}</tr>`;
+    const amountCells = (amount, index) =>
+      `<td class="comparison-cell-${groupColor(index)}" colspan="3"></td>${cell(amount, index, true)}
+        <td class="comparison-cell-${groupColor(index)}" colspan="2"></td>`;
+
+    const rows = itemNumbers.map(itemNumber => {
+      const versions = itemsByVersion.map(items => items.get(itemNumber));
+      const item = versions.find(Boolean);
+      return `<tr><td>${esc(value(firstHeader.RFQNumber))}</td><th scope="row">${esc(itemNumber)}</th>
+        <td>${esc(value(item.Material))}</td><td>${esc(value(item.PurchasingDocumentItemText))}</td>
+        ${versions.map((entry, index) => {
+          if (!entry) return `<td class="comparison-cell-${groupColor(index)}" colspan="${columns.length}">Not in this version</td>`;
+          const quantity = [entry.ScheduleLineOrderQuantity, entry.OrderQuantityUnit].filter(part => part != null && part !== '').join(' ');
+          return cell(quantity, index, true) + cell(price(entry.NetPriceAmount), index, true) +
+            cell(entry.NetPriceQuantity ?? '', index, true) + cell(price(itemAmount(entry)), index, true) +
+            cell(dateValue(entry.ScheduleLineDeliveryDate), index) + cell(entry.ItemRemarks ?? '', index);
+        }).join('')}</tr>`;
+    }).join('');
+
+    const totals = snapshots.map(({ header, items }) => {
+      if (!items.length) return '';
+      const amounts = items.map(itemAmount);
+      if (!amounts.every(Number.isFinite)) return 'Unavailable';
+      const itemsTotal = amounts.reduce((sum, amount) => sum + amount, 0);
+      const chargeTotal = charges.reduce((sum, [, field]) => sum + (decimal(header[field]) || 0), 0);
+      return price(itemsTotal + chargeTotal);
+    });
+    const terms = snapshots.map(({ header }) => versionFields(header));
+    const summary = terms[0].map(([label], index) => {
+      if (['Quotation', 'RFQ', 'Supplier', 'Currency', ...charges.map(([name]) => name), 'Installation Software Charges'].includes(label)) return '';
+      return summaryRow(label, terms.map((fields, versionIndex) =>
+        `<td class="comparison-cell-${groupColor(versionIndex)}" colspan="${columns.length}">${esc(value(fields[index][1]))}</td>`));
+    }).join('');
+    return `<section class="card rfq-card rfq-comparison-results quotation-version-comparison">
+      <div class="rfq-comparison-toolbar"><h2>Compare Versions</h2>
+        <div class="rfq-comparison-meta"><strong>Quotation ${esc(number)}</strong>${firstHeader.Supplier ? `<span>Supplier ${esc(firstHeader.Supplier)}</span>` : ''}</div></div>
+      ${comparisonGridHeader(fixed, headings, columns)}
+      ${rows || `<tr><td class="rfq-empty" colspan="${fixed.length + snapshots.length * columns.length}">No items were saved in the selected versions.</td></tr>`}
+      ${charges.map(([label, field]) => summaryRow(label, snapshots.map(({ header }, index) => amountCells(price(header[field]), index)))).join('')}
+      ${summaryRow('Total Price', totals.map(amountCells), 'total-row')}
+      ${summary}</tbody></table></div></section>`;
+  }
+
+  function bindQuotationDetailTabs(container, number, company, [section, action, ...ids]) {
     const tabs = [...container.querySelectorAll('[role="tab"]')];
     const [general, history] = tabs.map(tab => container.querySelector('#' + tab.getAttribute('aria-controls')));
-    let versions;
-    let loading = false;
+    const selected = new Set(action === 'compare' ? ids : []);
+    let versionsRequest;
 
-    function showVersions() {
-      history.innerHTML = `<section class="card rfq-card"><h2>Version History</h2>
-        <div class="rfq-table-wrap"><table class="table rfq-table quotation-history-list"><thead><tr><th>Version</th><th>Status</th><th>Saved On</th><th>Saved By</th><th></th></tr></thead>
-        <tbody>${versions.length ? versions.map(version => `<tr><td><strong>${esc(value(version.VersionNo))}</strong> ${isCurrentVersion(version) ? '<span class="quotation-version">Current</span>' : ''}</td>
+    function navigate(...sections) {
+      Portal.setRoute('rfq', 'Quotation Tracking', number, ...sections);
+    }
+
+    function showVersions(versions, focusId) {
+      history.innerHTML = `<section class="card rfq-card"><div class="rfq-card-heading"><h2>Version History</h2>
+        <button type="button" class="button-primary" data-compare-versions disabled>Compare Versions</button></div>
+        <div class="rfq-table-wrap"><table class="table rfq-table quotation-history-list"><thead><tr><th scope="col">Select</th><th>Version</th><th>Status</th><th>Saved On</th><th>Saved By</th><th></th></tr></thead>
+        <tbody>${versions.length ? versions.map(version => `<tr><td><input type="checkbox" data-select-version value="${esc(version.SAP_UUID)}" aria-label="Select version ${esc(version.VersionNo)}"${selected.has(String(version.SAP_UUID)) ? ' checked' : ''}></td>
+          <td><strong>${esc(value(version.VersionNo))}</strong> ${isCurrentVersion(version) ? '<span class="quotation-version">Current</span>' : ''}</td>
           <td>${statusBadge(version.QuotationStatus)}</td><td>${esc(dateValue(version.SAP_CreatedDateTime))}</td>
           <td>${esc(value(version.SAP_CreatedByUser_Text || version.SAP_CreatedByUser))}</td>
           <td><button type="button" class="button-secondary" data-open-version="${esc(version.SAP_UUID)}" aria-label="Open version ${esc(version.VersionNo)}">Open</button></td></tr>`).join('') :
-          '<tr><td colspan="5" class="rfq-empty">No versions have been saved for this quotation.</td></tr>'}</tbody></table></div></section>`;
-      for (const button of history.querySelectorAll('[data-open-version]')) {
-        button.addEventListener('click', async () => {
-          const id = button.dataset.openVersion;
-          history.innerHTML = '<div class="rfq-toolbar"><button type="button" class="button-secondary" data-history-back>Back to Versions</button></div><p class="rfq-message" role="status">Loading version...</p><div data-version-snapshot></div>';
-          const back = history.querySelector('[data-history-back]');
-          const message = history.querySelector('[role="status"]');
-          back.addEventListener('click', () => {
-            showVersions();
-            history.querySelector(`[data-open-version="${id}"]`)?.focus();
-          });
-          back.focus();
-          try {
-            const { header, items } = await fetchData(number, { mode: 'history', version: id }, company);
-            if (!message.isConnected) return;
-            history.querySelector('[data-version-snapshot]').innerHTML = renderVersionSnapshot(header, items);
-            message.hidden = true;
-          } catch (error) {
-            if (message.isConnected) message.textContent = error.message;
-          }
+          '<tr><td colspan="6" class="rfq-empty">No versions have been saved for this quotation.</td></tr>'}</tbody></table></div></section>`;
+      const compare = history.querySelector('[data-compare-versions]');
+      const boxes = [...history.querySelectorAll('[data-select-version]')];
+      const checkedIds = () => boxes.filter(box => box.checked).map(box => box.value);
+      compare.disabled = checkedIds().length < 2;
+      for (const box of boxes) {
+        box.addEventListener('change', () => {
+          if (box.checked) selected.add(box.value);
+          else selected.delete(box.value);
+          compare.disabled = checkedIds().length < 2;
         });
       }
+      compare.addEventListener('click', () => {
+        const checked = checkedIds();
+        if (checked.length < 2) return;
+        navigate('version-history', 'compare', ...checked);
+        showSnapshots(checked, true, true);
+      });
+      for (const button of history.querySelectorAll('[data-open-version]')) {
+        if (button.dataset.openVersion === focusId) button.focus();
+        button.addEventListener('click', () => {
+          const id = button.dataset.openVersion;
+          navigate('version-history', 'version', id);
+          showSnapshots([id], false, true);
+        });
+      }
+      if (focusId === 'compare') compare.focus();
     }
 
-    async function loadHistory() {
-      if (versions || loading) return;
-      loading = true;
-      history.textContent = 'Loading version history...';
+    async function showSnapshots(versionIds, compare, moveFocus = false) {
+      history.innerHTML = `<div class="rfq-toolbar"><button type="button" class="button-secondary" data-history-back>Back to Versions</button></div>
+        <p class="rfq-message" role="status">${compare ? 'Loading comparison...' : 'Loading version...'}</p><div data-version-snapshot></div>`;
+      const back = history.querySelector('[data-history-back]');
+      const message = history.querySelector('[role="status"]');
+      const snapshot = history.querySelector('[data-version-snapshot]');
+      back.addEventListener('click', () => {
+        navigate('version-history');
+        loadHistory(compare ? 'compare' : versionIds[0]);
+      });
+      if (moveFocus) back.focus();
       try {
-        ({ versions } = await fetchData(number, { mode: 'history' }, company));
-        if (history.isConnected) showVersions();
+        const versions = await Promise.all(versionIds.map(version => fetchData(number, { mode: 'history', version }, company)));
+        if (!snapshot.isConnected) return;
+        snapshot.innerHTML = compare ? renderVersionComparison(versions, number) : renderVersionSnapshot(versions[0].header, versions[0].items);
+        message.hidden = true;
       } catch (error) {
-        if (history.isConnected) history.textContent = error.message;
-      } finally {
-        loading = false;
+        if (message.isConnected) message.textContent = error.message;
       }
     }
 
-    function select(index) {
+    async function loadHistory(focusId) {
+      history.innerHTML = '<p class="rfq-message" role="status">Loading version history...</p>';
+      const message = history.querySelector('[role="status"]');
+      versionsRequest ??= fetchData(number, { mode: 'history' }, company).catch(error => {
+        versionsRequest = undefined;
+        throw error;
+      });
+      try {
+        const { versions } = await versionsRequest;
+        if (message.isConnected) showVersions(versions, focusId);
+      } catch (error) {
+        if (message.isConnected) message.textContent = error.message;
+      }
+    }
+
+    function select(index, updateRoute = true) {
       tabs.forEach((tab, position) => {
         tab.setAttribute('aria-selected', String(position === index));
         tab.tabIndex = position === index ? 0 : -1;
       });
       general.hidden = index !== 0;
       history.hidden = index !== 1;
-      if (index === 1) loadHistory();
+      if (updateRoute) navigate(...(index === 1 ? ['version-history'] : []));
+      if (index === 1) {
+        const uniqueIds = [...new Set(ids)];
+        if (!updateRoute && action === 'version' && ids.length === 1) showSnapshots(ids, false);
+        else if (!updateRoute && action === 'compare' && uniqueIds.length >= 2) showSnapshots(uniqueIds, true);
+        else loadHistory();
+      }
     }
     tabs.forEach((tab, index) => {
       tab.addEventListener('click', () => select(index));
@@ -333,6 +448,7 @@
         tabs[next].focus();
       });
     });
+    select(section === 'version-history' ? 1 : 0, false);
     return general;
   }
 
@@ -354,6 +470,8 @@
     }
     Portal.$('#view-label').textContent = company ? 'COMPANY VIEW' : 'SUPPLIER QUOTATIONS';
     if (quotationNumber) {
+      const [number, ...sections] = quotationNumber.split('/');
+      quotationNumber = number;
       Portal.$('#page-title').textContent = 'Quotation Details';
       Portal.$('#page-subtitle').textContent = `Supplier quotation ${quotationNumber}`;
       content.innerHTML = `<div class="rfq-toolbar"><button type="button" class="button-secondary" data-quotation-back>Back to Quotations</button></div>
@@ -364,8 +482,8 @@
         <div id="quotation-general" role="tabpanel" aria-labelledby="quotation-general-tab">
           <p class="rfq-message" role="status">Loading quotation details...</p></div>
         <div id="quotation-history" role="tabpanel" aria-labelledby="quotation-history-tab" hidden></div>`;
-      content.querySelector('[data-quotation-back]').addEventListener('click', back);
-      const detail = bindQuotationDetailTabs(content, quotationNumber, company);
+      content.querySelector('[data-quotation-back]').addEventListener('click', showList);
+      const detail = bindQuotationDetailTabs(content, quotationNumber, company, sections);
       fetchData(quotationNumber, {}, company).then(({ header, items }) => {
         if (!detail.isConnected) return;
         detail.innerHTML = `<section class="card rfq-card"><div class="rfq-detail-heading"><div><h2>Quotation ${esc(value(header.SupplierQuotation))}</h2><p>Request for Quotation ${esc(value(header.RequestForQuotation))}</p></div>${statusBadge(header.QTNLifecycleStatus)}</div><div class="rfq-meta-grid">${company ? `<div><span>Supplier</span><strong>${esc(value(header.Supplier))}</strong></div>` : ''}<div><span>Quotation Number</span><strong>${esc(value(header.SupplierQuotation))}</strong></div><div><span>Status</span><strong>${esc(statusText(header.QTNLifecycleStatus))} (${esc(value(header.QTNLifecycleStatus))})</strong></div><div><span>Currency</span><strong>${esc(value(header.DocumentCurrency))}</strong></div><div><span>Created</span><strong>${esc(dateValue(header.CreationDate))}</strong></div><div><span>Submission Date</span><strong>${esc(dateValue(header.QuotationSubmissionDate))}</strong></div><div><span>Latest Submission Date</span><strong>${esc(dateValue(header.QuotationLatestSubmissionDate))}</strong></div><div><span>Valid Until</span><strong>${esc(dateValue(header.BindingPeriodValidityEndDate))}</strong></div></div></section><section class="card rfq-card"><div class="rfq-card-heading"><h2>Quotation Items</h2><span>${items.length} item${items.length === 1 ? '' : 's'}</span></div>${renderItems(items)}</section>`;
@@ -405,7 +523,7 @@
       });
       body.innerHTML = results.length ? results.slice().sort((a, b) => String(b.CreationDate || '').localeCompare(String(a.CreationDate || ''))).map(header => `<tr data-quotation-row="${esc(header.SupplierQuotation)}"><td><strong>${esc(value(header.SupplierQuotation))}</strong></td><td>${esc(value(header.RequestForQuotation))}</td>${company ? `<td>${esc(value(header.Supplier))}</td>` : ''}<td>${statusBadge(header.QTNLifecycleStatus)}</td><td>${esc(value(header.DocumentCurrency))}</td><td>${esc(dateValue(header.CreationDate))}</td><td>${esc(dateValue(header.QuotationSubmissionDate))}</td>${submittedRevision ? `<td>${esc(value(header.VersionNo))}</td><td>${esc(value(header.PaymentTerms))}</td><td>${esc(dateValue(header.BindingPeriodValidityEndDate))}</td>` : revision ? '' : `<td>${header.itemCount ?? (header.items || []).length}</td>`}<td><button type="button" class="rfq-open" aria-label="Open quotation ${esc(value(header.SupplierQuotation))}">›</button></td></tr>`).join('') : `<tr><td colspan="${submittedRevision ? (company ? 11 : 10) : company ? 9 : 8}" class="rfq-empty">${Object.values(filters).some(Boolean) ? 'No quotations match these filters.' : submittedRevision ? 'No submitted quotations found.' : 'No supplier quotations found.'}</td></tr>`;
       message.textContent = `${results.length} quotation${results.length === 1 ? '' : 's'} found.`;
-      const open = row => { const number = row?.dataset.quotationRow; if (!number) return; Portal.setRoute('rfq', title, number); render(content, revision ? back : showList, number, revision, company, filters); };
+      const open = row => { const number = row?.dataset.quotationRow; if (!number) return; Portal.setRoute('rfq', title, number); render(content, back, number, revision, company, filters); };
       body.querySelectorAll('tr[data-quotation-row]').forEach(row => { row.addEventListener('click', event => { if (!event.target.closest('button,a,input,select,textarea,label')) open(row); }); row.querySelector('.rfq-open')?.addEventListener('click', () => open(row)); });
     }
     form.addEventListener('submit', event => {

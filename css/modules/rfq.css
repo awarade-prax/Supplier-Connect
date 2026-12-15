@@ -140,7 +140,7 @@ body[data-module='rfq'] .tile-icon{background:rgba(18,60,97,.08);color:#123c61}
 .rfq-comparison-grid .merged-charge-label{background:var(--bs-tertiary-bg,#f8f9fa)}
 .content-area:has(> .rfq-comparison-results){display:flex;flex-direction:column;overflow:hidden;scrollbar-gutter:auto}
 .content-area > .rfq-comparison-results{display:flex;flex:1 1 0;flex-direction:column;min-height:0;overflow:hidden;margin-bottom:0}
-.rfq-comparison-results>.rfq-comparison-grid-wrap{flex:1 1 0;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
+.content-area > .rfq-comparison-results > .rfq-comparison-grid-wrap{flex:1 1 0;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
 
 .rfq-specification-field{display:block;width:100%;min-width:155px;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;border:1px solid #cbd8e5;border-radius:4px;padding:5px 8px;background:#fff;color:#123c61}
 .rfq-specification-field:hover{background:#eff4f9}
@@ -163,6 +163,11 @@ body[data-module='rfq'] .tile-icon{background:rgba(18,60,97,.08);color:#123c61}
 .quotation-detail-tabs button[aria-selected=true]{border-bottom-color:#123c61;color:#123c61;font-weight:650}
 .quotation-detail-tabs button:hover{background:#edf4fa}
 .quotation-history-list{min-width:480px}
+.quotation-history-list th:first-child{width:1%}
+.quotation-version-comparison .rfq-comparison-toolbar{flex-wrap:wrap}
+.quotation-version-comparison .rfq-comparison-toolbar h2{margin:0}
+.quotation-version-comparison .rfq-comparison-grid{min-width:100%}
+.quotation-version-comparison .rfq-comparison-grid td:last-child{white-space:pre-wrap;overflow-wrap:anywhere}
 .quotation-history-notes,.quotation-history-audit{margin-top:12px}
 .quotation-history-notes strong{white-space:pre-wrap}
 .quotation-history-audit summary{cursor:pointer;color:#123c61}

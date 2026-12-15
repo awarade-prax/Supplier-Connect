@@ -268,6 +268,17 @@
       charges.reduce((sum, charge) => sum + numeric(rows[0]?.[charge[chargeIndex]]), 0);
   }
 
+  const groupColor = index => index % colors.length;
+
+  function comparisonGridHeader(fixed, groups, columns) {
+    return `<div class="rfq-comparison-grid-wrap"><table class="rfq-comparison-grid"><thead>
+      <tr><th class="comparison-item-group" colspan="${fixed.length}">Item Details</th>
+        ${groups.map((label, index) => `<th scope="colgroup" class="comparison-group-${groupColor(index)}" colspan="${columns.length}">${esc(label)}</th>`).join('')}</tr>
+      <tr>${fixed.map(label => `<th scope="col">${esc(label)}</th>`).join('')}
+        ${groups.map((_, index) => columns.map(label => `<th scope="col" class="comparison-subgroup-${groupColor(index)}">${esc(label)}</th>`).join('')).join('')}</tr>
+      </thead><tbody>`;
+  }
+
   function renderComparison(rows, selection) {
     const groups = new Map();
     rows.forEach(row => {
@@ -279,7 +290,10 @@
     });
     const suppliers = [...groups.values()];
     const fixed = ['RFQ','Supplier Quotation Item','Material','Material Description','Quotation Quantity','Unit Of Measure'];
-    let html = `<div class="rfq-comparison-toolbar"><div class="rfq-comparison-meta"><strong>RFQ ${esc(rows[0].RFQNumber)}</strong><span>${esc(rows[0].RFQDescription)}</span></div><button type="button" class="button-primary rfq-comparison-export" data-export-comparison title="Export to Excel"><svg aria-hidden="true" viewBox="0 0 16 16" width="15" height="15" fill="none"><path d="M3 1.5h6l4 4v9H3zM9 1.5v4h4M5 8h6M5 10.5h6M5 13h4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Export</span></button></div><div class="rfq-comparison-grid-wrap"><table class="rfq-comparison-grid"><thead><tr><th class="comparison-item-group" colspan="${fixed.length}">Item Details</th>${suppliers.map((g,i)=>`<th class="comparison-group-${i%colors.length}" colspan="4">${esc(g.supplier)}${g.supplierName ? ` (${esc(g.supplierName)})` : ''} - ${g.quotation ? `Quotation: ${esc(g.quotation)}` : 'No quotation'}</th>`).join('')}</tr><tr>${fixed.map(x=>`<th>${x}</th>`).join('')}${suppliers.map((g,i)=>'<th class="comparison-subgroup-'+(i%colors.length)+'">Quoted Unit Rate</th><th class="comparison-subgroup-'+(i%colors.length)+'">Quoted Net Amount</th><th class="comparison-subgroup-'+(i%colors.length)+'">Negotiated Unit Rate</th><th class="comparison-subgroup-'+(i%colors.length)+'">Negotiated Net Amount</th>').join('')}</tr></thead><tbody>`;
+    let html = `<div class="rfq-comparison-toolbar"><div class="rfq-comparison-meta"><strong>RFQ ${esc(rows[0].RFQNumber)}</strong><span>${esc(rows[0].RFQDescription)}</span></div><button type="button" class="button-primary rfq-comparison-export" data-export-comparison title="Export to Excel"><svg aria-hidden="true" viewBox="0 0 16 16" width="15" height="15" fill="none"><path d="M3 1.5h6l4 4v9H3zM9 1.5v4h4M5 8h6M5 10.5h6M5 13h4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Export</span></button></div>`;
+    const headings = suppliers.map(g => `${g.supplier ?? ''}${g.supplierName ? ` (${g.supplierName})` : ''} - ${g.quotation ? `Quotation: ${g.quotation}` : 'No quotation'}`);
+    const columns = ['Quoted Unit Rate', 'Quoted Net Amount', 'Negotiated Unit Rate', 'Negotiated Net Amount'];
+    html += comparisonGridHeader(fixed, headings, columns);
     const itemRows = comparisonItems(rows, selection);
     itemRows.forEach((item,index)=>{
       html += `<tr>${index===0?`<td rowspan="${itemRows.length+5}">${esc(rows[0].RFQNumber)}</td>`:''}${[item.SupplierQuotationItem,item.Material,item.MaterialDescription,item.QuotationQuantity,item.QuotationQuantityUnit].map(v=>`<td>${esc(v)}</td>`).join('')}${suppliers.map((g,gi)=>{const r=g.rows.find(x=>String(x.SupplierQuotationItem)===String(item.SupplierQuotationItem));return `<td class="num comparison-cell-${gi%colors.length}">${r?money(r.QuotedRate):''}</td><td class="num comparison-cell-${gi%colors.length}">${r?money(r.QuotedAmount):''}</td><td class="num comparison-cell-${gi%colors.length}">${r?money(r.NegotiatedRate):''}</td><td class="num comparison-cell-${gi%colors.length}">${r?money(r.NegotiatedAmount):''}</td>`}).join('')}</tr>`;
@@ -315,5 +329,5 @@
     const buffer=await wb.xlsx.writeBuffer(),blob=new Blob([buffer],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=`Quotation_Comparison_${rows[0].RFQNumber}.xlsx`;a.click();URL.revokeObjectURL(url);
   }
   function escapeHtml(value) { return String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char])); }
-  window.QuotationComparison = { render };
+  window.QuotationComparison = { render, comparisonGridHeader, groupColor };
 })();
