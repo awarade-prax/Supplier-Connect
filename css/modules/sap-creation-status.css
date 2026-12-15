@@ -1,4 +1,4 @@
-.sap-creation-list-card{--bs-card-bg:#fff;background:#fff!important;border:1px solid #dce4ec;border-radius:8px;padding:clamp(14px,2vw,22px);box-shadow:0 2px 8px #123c6108}
+.sap-creation-list-card{border-radius:8px;padding:clamp(14px,2vw,22px)}
 .sap-creation-heading{display:flex;justify-content:space-between;align-items:flex-start;gap:18px;margin-bottom:14px}
 .sap-creation-heading h2{margin:0 0 5px;color:#172f46;font-size:19px;font-weight:650}
 .sap-creation-heading p{margin:0;color:#718093;font-size:13px}
