@@ -75,6 +75,8 @@ Supplier View uses the same submitted quotation source as Company View by defaul
 
 ## Open purchase orders (OData V4)
 
-`Z_OPENPO_SUPP_PORTAL.xml` defines `OpenPOHeader` (20 fields), `OpenPOItem` (66 fields), `OpenPOItemHistorySum` (8 fields), and `OpenPOItemScheduleSum` (7 fields). The report uses all 101 scalar fields. Header fields appear in the overview; item fields appear in grouped expandable details; all history and schedule summary fields appear in labeled detail sections. The report reads all four published collections filtered by `PurchaseOrder`.
+`Z_OPENPO_SUPP_PORTAL.xml` is the exported metadata for the `z_openpo_supp_portal_sb` service binding. It defines six entity sets. Open PO Report uses `OpenPOHeader` (20 fields), `OpenPOItem` (66 fields), `OpenPOItemHistorySum` (8 fields), and `OpenPOItemScheduleSum` (7 fields). The detail view reads those collections filtered by `PurchaseOrder`.
+
+**View / Download PO** uses `AllPOHeader` (20 fields) for the list and PO suggestions, and both `AllPOHeader` and `AllPOItem` (66 fields) for details filtered by `PurchaseOrder`. The `/api/open-po/` proxy serves these two collections in company view. If the app reports `Unknown Open PO entity.` for either collection, restart the local Node server or redeploy the running app so it loads the updated proxy allowlist.
 
 Configure `SAP_OPEN_PO_ODATA_SERVICE_ROOT` if the service differs from `/sap/opu/odata4/sap/z_openpo_supp_portal_sb/srvd_a2x/sap/z_openpo_supp_portal_sd/0001` on the configured SAP tenant. The integration is GET-only and uses V4 `Edm.Date`, `value`, `@odata.count`, and `@odata.nextLink`. Continuation links are validated and rewritten through the same proxy. Field coverage is checked against the supplied XML by `npm test`.

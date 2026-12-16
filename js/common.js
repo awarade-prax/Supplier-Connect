@@ -64,5 +64,12 @@ window.Portal = (()=>{
   actionDialogQueue = result.catch(() => {});
   return result;
  }
- return{$,escapeHtml,iconTile,bindTiles,odata,rfqOdata,rfqSupplierList,showModal,showActionResult,markFormClean};
+ function setPageBack(action = null, label = 'Back') {
+  const button = $('#page-back');
+  button.onclick = action;
+  button.hidden = !action;
+  button.setAttribute('aria-label', label);
+  button.title = label;
+ }
+ return{$,escapeHtml,iconTile,bindTiles,odata,rfqOdata,rfqSupplierList,showModal,showActionResult,markFormClean,setPageBack};
 })();
