@@ -130,6 +130,11 @@
       window.PoInbox.render(content, () => setActive('po'), recordId);
       return;
     }
+    if (current === 'delivery' && detail.title === 'Delivery Schedule') {
+      if (updateRoute) writeRoute('delivery', detail.title, false, recordId);
+      window.DeliverySchedule.render(content, () => setActive('delivery'));
+      return;
+    }
     if (current === 'po' && ['Open PO Report', 'View / Download PO', 'PO Acknowledgement'].includes(detail.title)) {
       if (emailMode) { writeRoute('po', '', true); renderModule(modules.find(module => module.id === 'po')); return; }
       if (updateRoute) writeRoute('po', detail.title, false, recordId);

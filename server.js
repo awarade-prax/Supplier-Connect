@@ -27,6 +27,7 @@ const rfqInvitationQueues = new Map();
 // sent-but-unopened invitations from invitations the supplier actually opened.
 const openedRfqInvitationTokens = new Set();
 const OPEN_PO_SERVICE_ROOT = (process.env.SAP_OPEN_PO_ODATA_SERVICE_ROOT || `${new URL(SERVICE_ROOT).origin}/sap/opu/odata4/sap/z_openpo_supp_portal_sb/srvd_a2x/sap/z_openpo_supp_portal_sd/0001`).replace(/\/$/, '');
+const DELIVERY_SCHEDULE_SERVICE_ROOT = (process.env.SAP_DELIVERY_SCHEDULE_ODATA_SERVICE_ROOT || `${new URL(SERVICE_ROOT).origin}/sap/opu/odata4/sap/z_sa_po_openlines_bind/srvd_a2x/sap/z_sa_po_openlines_def/0001`).replace(/\/$/, '');
 const OPEN_PO_ENTITY_SETS = new Set(['OpenPOHeader', 'OpenPOItem', 'OpenPOItemHistorySum', 'OpenPOItemScheduleSum']);
 const ALL_PO_ENTITY_SETS = new Set(['AllPOHeader', 'AllPOItem']);
 const SAP_USERNAME = process.env.SAP_USERNAME || '';
@@ -1499,6 +1500,121 @@ async function authorizeOData(req, url, odata) {
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  if (url.pathname === '/api/delivery-schedule') {
+    const cors = corsHeaders(req);
+    if (req.method === 'OPTIONS') { res.writeHead(204, cors); return res.end(); }
+    if (req.method !== 'GET') return send(res, 405, JSON.stringify({ error: 'Delivery Schedule is read-only.' }), undefined, cors);
+    if (!SAP_USERNAME || !SAP_PASSWORD) return send(res, 503, JSON.stringify({ error: 'SAP credentials are missing.' }), undefined, cors);
+    const supplierToken = String(req.headers['x-supplier-access-token'] || '').trim();
+    let supplierContext = Boolean(supplierToken) || url.searchParams.has('token');
+    try { supplierContext ||= new URL(req.headers.referer).searchParams.has('token'); } catch { /* No supplier-link referrer. */ }
+    if (supplierContext && !supplierToken) return send(res, 401, JSON.stringify({ error: 'A supplier invitation token is required.' }), undefined, cors);
+    const deliveryFieldTypes = {
+      DocumentNumber: 'string', Supplier: 'string', Material: 'string', DeliveryDate: 'date',
+      Type: 'string', LineItem: 'string', ScheduleLine: 'string', Document: 'string', PurchasingOrganization: 'string',
+      PurchasingGroup: 'string', CompanyCode: 'string', Currency: 'string', CreatedBy: 'string', CreatedOn: 'date',
+      Description: 'string', TargetValue: 'number', TargetQuantity: 'number', UOM: 'string', CurrentOpenQuantity: 'number',
+      Plant: 'string', ScheduleQuantity: 'number', ScheduleDeliveryDate: 'date', CumulativeSchedQty: 'number', GRQuantity: 'number'
+    };
+    const allowedFilters = new Set(['po', 'supplier', 'material', 'date', 'skiptoken', 'limit', 'suggest', 'query', 'token']);
+    if ([...url.searchParams.keys()].some(key => !allowedFilters.has(key) && !(key.startsWith('field_') && deliveryFieldTypes[key.slice(6)])))
+      return send(res, 400, JSON.stringify({ error: 'Unsupported Delivery Schedule filter.' }), undefined, cors);
+    try {
+      const supplierScope = supplierContext ? await resolveRfqSupplierByAccessToken(supplierToken) : null;
+      const endpoint = new URL(`${DELIVERY_SCHEDULE_SERVICE_ROOT}/Z_SA_PO_OPENLINES`);
+      endpoint.searchParams.set('$format', 'json');
+      const literal = value => `'${value.replace(/'/g, "''")}'`;
+      const filters = [];
+      const po = url.searchParams.get('po')?.trim();
+      const supplier = url.searchParams.get('supplier')?.trim();
+      const material = url.searchParams.get('material')?.trim();
+      const date = url.searchParams.get('date')?.trim();
+      const skiptoken = url.searchParams.get('skiptoken')?.trim();
+      const limit = url.searchParams.get('limit')?.trim();
+      const suggestionField = url.searchParams.get('suggest')?.trim();
+      const suggestionQuery = url.searchParams.get('query')?.trim();
+      if (suggestionField) {
+        if (!deliveryFieldTypes[suggestionField] || deliveryFieldTypes[suggestionField] === 'date')
+          return send(res, 400, JSON.stringify({ error: 'Unsupported Delivery Schedule suggestion field.' }), undefined, cors);
+        if (!suggestionQuery || suggestionQuery.length > 100)
+          return send(res, 400, JSON.stringify({ error: 'Enter a suggestion search value.' }), undefined, cors);
+      } else if (suggestionQuery) return send(res, 400, JSON.stringify({ error: 'A suggestion field is required.' }), undefined, cors);
+      if (supplierScope) filters.push(`Supplier eq ${literal(supplierScope.supplierNumber)}`);
+      if (po) filters.push(`contains(DocumentNumber,${literal(po)})`);
+      if (supplier) filters.push(`contains(Supplier,${literal(supplier)})`);
+      if (material) filters.push(`(contains(Material,${literal(material)}) or contains(Description,${literal(material)}))`);
+      if (suggestionField && suggestionField !== 'Description') filters.push(`contains(${suggestionField},${literal(suggestionQuery)})`);
+      else if (suggestionField === 'Description') filters.push(`contains(Description,${literal(suggestionQuery)})`);
+      if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) filters.push(`DeliveryDate eq ${date}`);
+      else if (date) return send(res, 400, JSON.stringify({ error: 'Delivery Date must be a valid date.' }), undefined, cors);
+      for (const [parameter, fieldValue] of url.searchParams) {
+        if (!parameter.startsWith('field_')) continue;
+        const field = parameter.slice(6);
+        const type = deliveryFieldTypes[field];
+        const value = fieldValue.trim();
+        if (!value) continue;
+        if (type === 'date') {
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return send(res, 400, JSON.stringify({ error: `${field} must be a valid date.` }), undefined, cors);
+          filters.push(`${field} eq ${value}`);
+        } else if (type === 'number') {
+          if (!/^-?\d+(\.\d+)?$/.test(value)) return send(res, 400, JSON.stringify({ error: `${field} must be numeric.` }), undefined, cors);
+          // Quantity and amount fields have unit/currency annotations in SAP. Keep their
+          // comparison client-side so SAP does not reject an unpaired standalone filter.
+        } else {
+          filters.push(`contains(${field},${literal(value)})`);
+        }
+      }
+      if (filters.length) endpoint.searchParams.set('$filter', filters.join(' and '));
+      if (skiptoken) {
+        if (!/^\d+$/.test(skiptoken)) return send(res, 400, JSON.stringify({ error: 'Invalid Delivery Schedule page token.' }), undefined, cors);
+        endpoint.searchParams.set('$skiptoken', skiptoken);
+      }
+      if (suggestionField) {
+        endpoint.searchParams.set('$top', '20');
+      } else if (limit) {
+        if (!/^\d+$/.test(limit) || Number(limit) < 1 || Number(limit) > 20) return send(res, 400, JSON.stringify({ error: 'Delivery Schedule suggestion limit must be between 1 and 20.' }), undefined, cors);
+        endpoint.searchParams.set('$top', limit);
+      }
+      if (suggestionField) {
+        const columns = ['DocumentNumber', 'Supplier', 'Material', 'Description', 'Type', 'CompanyCode', 'PurchasingOrganization', 'PurchasingGroup', 'Plant', suggestionField];
+        endpoint.searchParams.set('$select', [...new Set(columns)].join(','));
+        endpoint.searchParams.set('$orderby', `${suggestionField} asc`);
+      }
+      const upstream = await fetch(endpoint, { headers: sapAuthHeaders(), signal: AbortSignal.timeout(30000) });
+      const payload = await sapJson(upstream, 'SAP Delivery Schedule');
+      if (suggestionField) {
+        const data = payload?.d || payload;
+        const sourceRows = Array.isArray(data?.value) ? data.value : Array.isArray(data?.results) ? data.results : [];
+        const seen = new Set();
+        const suggestions = sourceRows.filter(row => {
+          const candidate = row[suggestionField];
+          if (candidate === null || candidate === undefined || candidate === '') return false;
+          const token = String(candidate);
+          if (seen.has(token)) return false;
+          seen.add(token);
+          return true;
+        }).slice(0, 10);
+        return send(res, 200, JSON.stringify({ value: suggestions }), undefined, cors);
+      }
+      if (payload['@odata.nextLink']) {
+        const next = new URL(payload['@odata.nextLink'], `${DELIVERY_SCHEDULE_SERVICE_ROOT}/`);
+        const expectedPath = `${new URL(`${DELIVERY_SCHEDULE_SERVICE_ROOT}/Z_SA_PO_OPENLINES`).pathname}`;
+        const nextToken = next.searchParams.get('$skiptoken');
+        if (next.origin !== new URL(DELIVERY_SCHEDULE_SERVICE_ROOT).origin || next.pathname !== expectedPath || !nextToken || !/^\d+$/.test(nextToken))
+          throw new Error('SAP returned an unexpected Delivery Schedule continuation link.');
+        const nextParams = new URLSearchParams();
+        for (const key of ['po', 'supplier', 'material', 'date']) if (url.searchParams.has(key)) nextParams.set(key, url.searchParams.get(key));
+        for (const [key, value] of url.searchParams) if (key.startsWith('field_')) nextParams.set(key, value);
+        if (limit) nextParams.set('limit', limit);
+        nextParams.set('skiptoken', nextToken);
+        payload['@odata.nextLink'] = `/api/delivery-schedule?${nextParams}`;
+      }
+      return send(res, 200, JSON.stringify(payload), undefined, cors);
+    } catch (error) {
+      console.error('Delivery Schedule request failed:', error.message);
+      return send(res, 502, JSON.stringify({ error: sapConnectionError(error) }), undefined, cors);
+    }
+  }
   if (url.pathname.startsWith('/api/open-po/')) {
     const cors = corsHeaders(req);
     const entity = url.pathname.slice('/api/open-po/'.length);
